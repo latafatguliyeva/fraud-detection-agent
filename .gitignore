@@ -1,0 +1,14 @@
+.venv/
+.tools/
+.pylibs/
+__pycache__/
+.DS_Store
+data/raw/
+data/output/
+data/chats/
+data/spark-tmp/
+data/spark-warehouse/
+derby.log
+metastore_db/
+.streamlit/secrets.toml
+.env
