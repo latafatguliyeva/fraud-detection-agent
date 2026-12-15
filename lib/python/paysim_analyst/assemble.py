@@ -35,7 +35,7 @@ def _int(value):
 def build_payload(*, engine, partial, file_bytes, runtime_sec, cleaning, kpis, signals,
                   by_type, daily, hourly, histogram, rule_stats, top_destinations,
                   top_customer_receivers, top_transfer_receivers, flagged, p99_by_type,
-                  rule_mix=None, fraud_profile=None, missed=None,
+                  rule_mix=None, fraud_profile=None, missed=None, observations=None, fraud_engine=None,
                   spark_version=None, driver_memory=None, note=""):
     rank = {name: i for i, name in enumerate(TYPES)}
     types = sorted(by_type, key=lambda row: rank.get(row["type"], 99))
@@ -129,6 +129,9 @@ def build_payload(*, engine, partial, file_bytes, runtime_sec, cleaning, kpis, s
                 "burst": _int(row.get("burst")),
                 "frequent": _int(row.get("frequent")),
                 "drain": _int(row.get("drain")),
+                "pass_through": _int(row.get("pass_through")),
+                "night": _int(row.get("night")),
+                "max_transfer": _int(row.get("max_transfer")),
                 "fraud": _int(row.get("fraud")),
                 "overlap": _int(row.get("overlap")),
                 "overlap_blind": _int(row.get("overlap_blind")),
@@ -153,12 +156,19 @@ def build_payload(*, engine, partial, file_bytes, runtime_sec, cleaning, kpis, s
         "top_transfer_receivers": [_account(row, unusual=False) for row in top_transfer_receivers],
         "flagged": [_flag(row) for row in flagged],
         "rule_mix": [
-            {"large": bool(row["large"]), "burst": bool(row["burst"]), "frequent": bool(row["frequent"]),
-             "drain": bool(row.get("drain")), "rows": _int(row["rows"]), "fraud": _int(row["fraud"])}
+            {**{rule["id"]: bool(row.get(rule["id"])) for rule in RULES},
+             "test": bool(row.get("test")), "rows": _int(row["rows"]), "fraud": _int(row["fraud"])}
             for row in rule_mix or []
         ],
         "fraud_profile": {key: _num(value) for key, value in (fraud_profile or {}).items()},
         "missed": [_flag(row) for row in missed or []],
+        "observations": observations or {},
+        "fraud_engine": {
+            "routes": {key: {"rows": _int(v.get("rows")), "fraud": _int(v.get("fraud"))}
+                       for key, v in ((fraud_engine or {}).get("routes") or {}).items()},
+            **{part: [dict(_flag(row), route=str(row.get("route") or "")) for row in (fraud_engine or {}).get(part) or []]
+               for part in ("missed", "false_alarms", "caught")},
+        },
     }
     return payload
 
@@ -214,7 +224,7 @@ def write(path, payload):
 
 
 POOL_FIELDS = ["step", "day", "hour", "type", "amount", "rule_large", "rule_burst", "rule_frequent", "rule_drain",
-               "isFraud"]
+               "rule_pass", "rule_night", "rule_max", "route", "isFraud"]
 
 
 def write_pool(path, rows):

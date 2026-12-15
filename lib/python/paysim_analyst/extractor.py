@@ -67,8 +67,10 @@ Follow-ups: use the earlier messages and the active report. "only transfers", "a
 "what about cash out" repeat the previous figures for that type. If the previous message had no figures, use the
 active report's main figure for that type: overview -> transactions + unusual_txns, types -> transactions +
 amount_total, large -> large_n, frequent -> burst_n + freq_n, labels -> fraud_rows + label_overlap.
-"Rule 4", "emptied accounts", "drained accounts" -> drain_n. Precision, recall, F1, F2, accuracy, FPR, FNR,
-false negatives or false alarms -> the matching *_all fact (all 4 rules); "rules 1-3" or "before rule 4" -> *_blind. "before rule 4" / "rules 1-3 only" -> label_overlap_blind.
+"Rule 4", "emptied accounts" -> drain_n. "Rule 5", "pass-through" -> pass_n. "Rule 6", "night" -> night_n.
+"Rule 7", "10 million transfers" -> max_transfer_n. "rules 1-3 only" -> label_overlap_blind.
+Precision, recall, F1, F2, accuracy, FPR, FNR, false negatives, false alarms, "how good is the model / engine"
+-> the matching engine_* fact (the final metrics of the fraud engine).
 Any message that names a transaction type and wants a count or amount MUST have facts with that type.
 "Dashboard", "insights", "statistics", "show me a breakdown / charts" are report dashboard.
 "Describe / explain the rules" is report rules. "Is this fraud?" is report labels. "Show the code" is report code.

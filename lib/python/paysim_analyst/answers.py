@@ -7,7 +7,8 @@ Two kinds of draft:
 The model only sees the drafts with placeholders. Code fills the values after the model has written the sentence.
 """
 
-from paysim_analyst.rules import BURST_MIN, PERCENTILE, TRANSFER_DAY_MIN, TYPES
+from paysim_analyst.rules import (BURST_MIN, DRAIN_LEFT_MAX, MAX_TRANSFER, NIGHT_END_HOUR, PERCENTILE, RULES,
+                                  TRANSFER_DAY_MIN, TYPES)
 
 ALL = "ALL"
 
@@ -69,7 +70,7 @@ def _hour(value):
     return f"{int(value or 0):02d}:00"
 
 
-from paysim_analyst.metrics import confusion  # noqa: E402
+from paysim_analyst.metrics import engine_scores  # noqa: E402
 
 FACTS = {
     "transactions": ("Transactions", "overview", "count", _k("transactions")),
@@ -100,9 +101,13 @@ FACTS = {
     "drain_n": ("Account-emptied rows (Rule 4)", "rules", "drain", lambda r: _n(_rule(r, "account_drain"))),
     "drain_senders": ("Senders whose account was emptied (Rule 4)", "rules", None,
                       lambda r: _n(_rule(r, "account_drain", "accounts"))),
+    "pass_n": ("Pass-through rows (Rule 5)", "rules", "pass_through", lambda r: _n(_rule(r, "pass_through"))),
+    "night_n": ("Night-time money-out rows (Rule 6)", "rules", "night", lambda r: _n(_rule(r, "night_out"))),
+    "max_transfer_n": ("TRANSFERs of exactly 10,000,000 (Rule 7)", "rules", "max_transfer",
+                       lambda r: _n(_rule(r, "max_transfer"))),
     "fraud_rows": ("Rows labeled isFraud in the file", "labels", "fraud", _k("dataset_fraud_rows")),
     "label_overlap": ("isFraud rows that also match a rule", "labels", "overlap", _k("label_overlap")),
-    "overlap_rate": ("Share of isFraud rows the four rules also catch", "labels", None,
+    "overlap_rate": ("Share of isFraud rows any of the seven rules catches", "labels", None,
                      lambda r: _rate(r["kpis"]["label_overlap"], r["kpis"]["dataset_fraud_rows"])),
     "label_overlap_blind": ("isFraud rows caught by Rules 1-3 alone (fixed before looking at the label)", "labels",
                             "overlap_blind", _k("label_overlap_blind")),
@@ -139,28 +144,25 @@ FACTS = {
 _SCORE_NAMES = {"precision": "Precision", "recall": "Recall", "f1": "F1 score", "f2": "F2 score (recall-weighted)",
                 "accuracy": "Accuracy", "fpr": "False positive rate (FPR)", "fnr": "False negative rate (FNR, missed fraud)",
                 "fn": "Missed fraud rows (false negatives)", "fp": "False alarms (false positives)"}
-_SCORE_SETS = {"blind": ("Rules 1-3", ["large_amount", "burst", "frequent_transfer"]),
-               "all": ("all 4 rules", ["large_amount", "burst", "frequent_transfer", "account_drain"])}
 
 
-def _score(metric, set_key):
+def _score(metric):
     def read(r):
-        c = confusion(r, _SCORE_SETS[set_key][1])
+        c = engine_scores(r)
         if c is None:
             raise KeyError(metric)
         v = c[metric]
-        return _n(v) if metric in ("fn", "fp") else (f"{v:.3f}" if metric in ("f1", "f2") else f"{v:.2%}")
+        return _n(v) if metric in ("fn", "fp", "tp") else (f"{v:.3f}" if metric in ("f1", "f2") else f"{v:.2%}")
     return read
 
 
+_SCORE_NAMES["tp"] = "Fraud caught (true positives)"
 for _m, _name in _SCORE_NAMES.items():
-    for _set, (_set_label, _ids) in _SCORE_SETS.items():
-        FACTS[f"{_m}_{_set}"] = (f"{_name} of {_set_label} vs. isFraud", "labels", None, _score(_m, _set))
+    FACTS[f"engine_{_m}"] = (f"{_name} of the fraud engine vs. isFraud (final metric)", "labels", None, _score(_m))
 FACT_IDS = list(FACTS)
 # Figures about rule hits or the fraud label carry the "not confirmed fraud" caution.
 CAUTION = {"unusual_txns", "unusual_rate", "unusual_amount", "large_n", "burst_n", "burst_receivers", "freq_n",
-           "freq_receivers", "drain_n", "drain_senders", "label_overlap_blind", "overlap_rate_blind", *[f"{m}_{k}" for m in ("precision", "recall", "f1", "f2", "accuracy", "fpr", "fnr", "fn", "fp")
-                                                for k in ("blind", "all")], "fraud_rows", "label_overlap", "overlap_rate", "simulator_flagged"}
+           "freq_receivers", "drain_n", "drain_senders", "label_overlap_blind", "overlap_rate_blind", *[f"engine_{m}" for m in ("precision", "recall", "f1", "f2", "accuracy", "fpr", "fnr", "fn", "fp", "tp")], "fraud_rows", "label_overlap", "overlap_rate", "simulator_flagged"}
 TYPE_CHOICES = [ALL] + TYPES
 
 
@@ -258,11 +260,11 @@ def question_draft(question_id, results):
         )
     if question_id == "labels":
         return (
-            "The file marks [[fraud_n]] rows with isFraud. Rules 1-3, fixed before looking at the label, catch "
-            "[[overlap_blind_n]] of them ([[overlap_blind_rate]]). With Rule 4 (account emptied), added after that "
-            "comparison, the rules catch [[overlap_n]] ([[overlap_rate]]); that match is expected, because Rule 4 "
-            "was chosen knowing what the labeled fraud looks like. The overlap is a comparison, not a decision that "
-            "the row is fraud."
+            "The file marks [[fraud_n]] rows with isFraud. The fraud engine sends every transaction through a type "
+            "check, then 'account almost emptied', then 'pass-through'. It catches [[engine_tp]] of them (recall "
+            "[[engine_recall]]) with precision [[engine_precision]] and FNR [[engine_fnr]]. Rules 1-3 alone, set before "
+            "looking at the label, catch only [[overlap_blind_n]] ([[overlap_blind_rate]]). A match is a comparison, "
+            "not a decision that the row is fraud."
         )
     if question_id == "flagged":
         return (
@@ -271,14 +273,19 @@ def question_draft(question_id, results):
         )
     if question_id == "rules":
         return (
-            "There are four rules. A transaction is potentially unusual if it matches at least one:\n"
+            "There are seven rules. A transaction is potentially unusual if it matches at least one:\n"
             f"1. **Large amount**: the amount is above the {PERCENTILE:.0%} point of its own type, so bigger than 99% "
             "of transactions of that type.\n"
             f"2. **Burst**: the receiving customer account gets {BURST_MIN} or more transactions within the same hour.\n"
             f"3. **Frequent transfer**: the receiving customer account gets {TRANSFER_DAY_MIN} or more TRANSFERs "
             "on the same day.\n"
-            "4. **Account emptied**: the transaction moves out the sender's entire balance, leaving the account at zero.\n"
-            "Rules 1-3 were fixed before looking at the isFraud label. Rule 4 was added after that comparison. "
+            f"4. **Account (almost) emptied**: a TRANSFER or CASH_OUT leaves the sender with at most {DRAIN_LEFT_MAX:.1%} "
+            "of the balance.\n"
+            "5. **Pass-through**: a TRANSFER and a CASH_OUT of exactly the same amount in the same hour.\n"
+            f"6. **Night-time money out**: a TRANSFER or CASH_OUT between 00:00 and {NIGHT_END_HOUR - 1:02d}:59.\n"
+            f"7. **Maximum-size transfer**: a TRANSFER of exactly {MAX_TRANSFER:,}.\n"
+            "Rules 1-3 were fixed before looking at the isFraud label. Rules 4-7 come from comparing fraud and normal "
+            "rows, and every rule is scored on the whole ledger. "
             "The report shows each definition with a real example."
         )
     if question_id == "cleaning":
@@ -316,6 +323,8 @@ def values(results):
         "overlap_n": _n(overlap),
         "overlap_rate": _rate(overlap, fraud),
         "overlap_blind_n": _n(kpis.get("label_overlap_blind")),
+        **{f"engine_{m}": FACTS[f"engine_{m}"][3](results) if engine_scores(results) else "—"
+           for m in ("tp", "recall", "precision", "fnr")},
         "overlap_blind_rate": _rate(int(kpis.get("label_overlap_blind") or 0), fraud),
         "drain_n": _n(_rule(results, "account_drain")),
         "senders": _n(kpis.get("origins")),

@@ -27,7 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib" / "python"))
 
 from paysim_analyst.assemble import build_payload, write, write_pool  # noqa: E402
-from paysim_analyst.rules import (DRAIN_TOLERANCE, DRAIN_TYPES, BURST_MIN, PERCENTILE, PUBLISHED_ROWS, SAMPLE_POOL_PLAIN,  # noqa: E402
+from paysim_analyst.rules import (DRAIN_LEFT_MAX, DRAIN_TYPES, MAX_TRANSFER, NIGHT_END_HOUR, OUT_TYPES,
+                                  BURST_MIN, PERCENTILE, PUBLISHED_ROWS, SAMPLE_POOL_PLAIN,  # noqa: E402
                                   TRANSFER_DAY_MIN, TYPES)
 
 DATA = ROOT / "data" / "raw" / "paysim.csv"
@@ -154,6 +155,27 @@ def clean(frame):
     }
     return frame, cleaning
 
+# Rule columns, in rule order. Rules 1-3 were fixed before looking at isFraud; 4-7 come from observing fraud.
+RULE_COLS = [("large_amount", "rule_large"), ("burst", "rule_burst"), ("frequent_transfer", "rule_frequent"),
+             ("account_drain", "rule_drain"), ("pass_through", "rule_pass"), ("night_out", "rule_night"),
+             ("max_transfer", "rule_max")]
+OBSERVED = ["account_drain", "pass_through", "night_out", "max_transfer"]
+
+
+def observe(flagged):
+    """For each observed rule: share of fraud rows and of normal rows that match it."""
+    from pyspark.sql import functions as F
+    train = flagged
+    fraud = F.col("isFraud") == 1
+    yes = lambda cond: F.sum(F.when(cond, 1).otherwise(0))  # noqa: E731
+    col = dict(RULE_COLS)
+    row = train.agg(yes(fraud).alias("fraud"), yes(~fraud).alias("normal"),
+                    *[yes(F.col(col[r]) & fraud).alias(f"{r}_f") for r in OBSERVED],
+                    *[yes(F.col(col[r]) & ~fraud).alias(f"{r}_n") for r in OBSERVED]).collect()[0]
+    return {"fraud_rows": row["fraud"], "normal_rows": row["normal"],
+            "rules": [{"id": r, "fraud_share": row[f"{r}_f"] / max(row["fraud"], 1),
+                       "normal_share": row[f"{r}_n"] / max(row["normal"], 1)} for r in OBSERVED]}
+
 
 def analyse(frame):
     from pyspark.sql import functions as F
@@ -194,12 +216,33 @@ def analyse(frame):
     flagged = flagged.withColumn(
         "rule_drain",
         F.col("type").isin(DRAIN_TYPES) & (F.col("oldbalanceOrg") > 0)
-        & (F.abs(F.col("amount") - F.col("oldbalanceOrg")) <= F.lit(DRAIN_TOLERANCE)))
+        & ((F.col("oldbalanceOrg") - F.col("amount")) >= F.lit(-0.01))
+        & ((F.col("oldbalanceOrg") - F.col("amount")) <= F.lit(DRAIN_LEFT_MAX) * F.col("oldbalanceOrg")))
+    out_leg = F.col("type").isin(OUT_TYPES)
+    pairs = (frame.filter(F.col("type") == "TRANSFER").select("step", "amount").distinct()
+             .join(frame.filter(F.col("type") == "CASH_OUT").select("step", "amount").distinct(), ["step", "amount"])
+             .withColumn("has_pair", F.lit(True)))
+    flagged = flagged.join(pairs, ["step", "amount"], "left")
+    flagged = flagged.withColumn("rule_pass", out_leg & F.coalesce(F.col("has_pair"), F.lit(False)))
+    flagged = flagged.withColumn("rule_night", out_leg & (F.col("hour") < F.lit(NIGHT_END_HOUR)))
+    flagged = flagged.withColumn("rule_max", (F.col("type") == "TRANSFER") & (F.col("amount") == F.lit(float(MAX_TRANSFER))))
     flagged = flagged.withColumn("blind", F.col("rule_large") | F.col("rule_burst") | F.col("rule_frequent"))
-    flagged = flagged.withColumn("is_unusual", F.col("blind") | F.col("rule_drain"))
+    any_rule = F.lit(False)
+    for _rid, column in RULE_COLS:
+        any_rule = any_rule | F.col(column)
+    flagged = flagged.withColumn("is_unusual", any_rule)
+    # The fraud engine: one route per transaction, first matching step decides.
+    flagged = flagged.withColumn(
+        "route",
+        F.when(~F.col("type").isin(OUT_TYPES), F.lit("cleared_type"))
+         .when(F.col("rule_drain"), F.lit("alert_drain"))
+         .when(F.col("rule_pass"), F.lit("alert_pass"))
+         .otherwise(F.lit("cleared_checks")))
+    flagged = flagged.withColumn("engine_alert", F.col("route").startswith("alert"))
     flagged = flagged.persist(StorageLevel.MEMORY_AND_DISK)
     if flagged.count() != frame.count():
         raise SystemExit("A join changed the row count. Stopped before writing results.")
+    observations = observe(flagged)
 
     out_types = ["CASH_OUT", "PAYMENT", "TRANSFER", "DEBIT"]
     ledger = (
@@ -238,6 +281,11 @@ def analyse(frame):
         F.sum(F.when(F.col("rule_drain"), F.col("amount")).otherwise(0)).alias("drain_amount"),
         F.countDistinct(F.when(F.col("rule_drain"), F.col("nameOrig"))).alias("drain_accounts"),
         yes(F.col("rule_drain") & fraud).alias("drain_overlap"),
+        *[agg for rid, column in RULE_COLS[4:] for agg in (
+            yes(F.col(column)).alias(f"{rid}_n"),
+            F.sum(F.when(F.col(column), F.col("amount")).otherwise(0)).alias(f"{rid}_amount"),
+            F.countDistinct(F.when(F.col(column), F.col("nameOrig"))).alias(f"{rid}_accounts"),
+            yes(F.col(column) & fraud).alias(f"{rid}_overlap"))],
         yes(F.col("blind")).alias("blind_n"),
         yes(F.col("blind") & fraud).alias("blind_overlap"),
     ).collect()[0]
@@ -249,6 +297,9 @@ def analyse(frame):
         yes(F.col("rule_burst")).alias("burst"),
         yes(F.col("rule_frequent")).alias("frequent"),
         yes(F.col("rule_drain")).alias("drain"),
+        yes(F.col("rule_pass")).alias("pass_through"),
+        yes(F.col("rule_night")).alias("night"),
+        yes(F.col("rule_max")).alias("max_transfer"),
         yes(fraud).alias("fraud"),
         yes(F.col("blind") & fraud).alias("overlap_blind"),
         yes(F.col("is_unusual") & fraud).alias("overlap"),
@@ -262,7 +313,8 @@ def analyse(frame):
             "type": rec["type"], "count": rec["count"], "amount": rec["amount"], "avg": rec["avg"],
             "min": rec["min"], "max": rec["max"], "stddev": rec["stddev"] or 0,
             "median": pct[0], "p95": pct[1], "p99": pct[2],
-            **{key: (more[key] if more else 0) for key in ("unusual", "large", "burst", "frequent", "drain", "fraud", "overlap",
+            **{key: (more[key] if more else 0) for key in ("unusual", "large", "burst", "frequent", "drain", "pass_through",
+                                                              "night", "max_transfer", "fraud", "overlap",
                                                               "overlap_blind")},
         })
 
@@ -310,7 +362,7 @@ def analyse(frame):
         return rows_out
 
     cols = ["step", "day", "hour", "type", "amount", "nameOrig", "nameDest", "oldbalanceOrg",
-            "newbalanceOrig", "n_in_hour", "transfers_in_day", "rule_large", "rule_burst", "rule_frequent", "rule_drain", "isFraud"]
+            "newbalanceOrig", "n_in_hour", "transfers_in_day", "rule_large", "rule_burst", "rule_frequent", "rule_drain", "rule_pass", "rule_night", "rule_max", "isFraud"]
     large = flagged.filter("rule_large").orderBy(F.desc("amount")).limit(200).select(*cols)
     burst = (flagged.filter("rule_burst AND NOT rule_large")
              .orderBy(F.desc("n_in_hour"), F.desc("amount")).limit(80).select(*cols))
@@ -318,21 +370,15 @@ def analyse(frame):
             .orderBy(F.desc("transfers_in_day"), F.desc("amount")).limit(80).select(*cols))
     drains = (flagged.filter("rule_drain AND NOT blind")
               .orderBy(F.rand(4836)).limit(60).select(*cols))
+    observed = (flagged.filter("(rule_pass OR rule_night OR rule_max) AND NOT blind AND NOT rule_drain")
+                .orderBy(F.rand(4836)).limit(60).select(*cols))
     caught = (flagged.filter("is_unusual AND isFraud = 1")
               .orderBy(F.rand(4836)).limit(80).select(*cols))
-    sample = large.unionByName(burst).unionByName(freq).unionByName(drains).unionByName(caught).dropDuplicates(
+    sample = large.unionByName(burst).unionByName(freq).unionByName(drains).unionByName(observed).unionByName(caught).dropDuplicates(
         ["nameOrig", "nameDest", "step", "type", "amount"]).collect()
     flagged_rows = []
     for rec in sample:
-        rules = []
-        if rec["rule_large"]:
-            rules.append("large_amount")
-        if rec["rule_burst"]:
-            rules.append("burst")
-        if rec["rule_frequent"]:
-            rules.append("frequent_transfer")
-        if rec["rule_drain"]:
-            rules.append("account_drain")
+        rules = [rid for rid, column in RULE_COLS if rec[column]]
         flagged_rows.append({
             "step": rec["step"], "day": rec["day"], "hour": rec["hour"], "type": rec["type"],
             "amount": rec["amount"], "nameOrig": rec["nameOrig"], "nameDest": rec["nameDest"],
@@ -342,11 +388,10 @@ def analyse(frame):
         })
 
     # Which combination of rules fired, and how many of those rows carry the isFraud label.
-    mix = flagged.groupBy("rule_large", "rule_burst", "rule_frequent", "rule_drain").agg(
+    mix = flagged.groupBy(*[column for _rid, column in RULE_COLS]).agg(
         F.count("*").alias("rows"), yes(fraud).alias("fraud")).collect()
-    rule_mix = [{"large": bool(r["rule_large"]), "burst": bool(r["rule_burst"]),
-                 "frequent": bool(r["rule_frequent"]),
-                 "drain": bool(r["rule_drain"]), "rows": r["rows"], "fraud": r["fraud"]} for r in mix]
+    rule_mix = [{**{rid: bool(r[column]) for rid, column in RULE_COLS},
+                 "rows": r["rows"], "fraud": r["fraud"]} for r in mix]
 
     # What labeled fraud looks like, to explain the rows the rules miss (computed after the rules were fixed).
     drain = (F.col("oldbalanceOrg") > 0) & (F.abs(F.col("amount") - F.col("oldbalanceOrg")) <= 0.01)
@@ -362,20 +407,37 @@ def analyse(frame):
         F.expr("percentile_approx(CASE WHEN isFraud = 1 AND NOT blind THEN amount END, 0.5)").alias("missed_median"),
     ).collect()[0]
     fraud_profile = {key: prof[key] for key in prof.asDict()}
+
+    # Engine result: rows and isFraud rows per route, and real examples of its mistakes.
+    route_rows = flagged.groupBy("route").agg(F.count("*").alias("rows"), yes(fraud).alias("fraud")).collect()
+    engine = {"routes": {r["route"]: {"rows": r["rows"], "fraud": r["fraud"]} for r in route_rows}}
+
+    def examples(cond, limit):
+        recs = flagged.filter(cond).orderBy(F.rand(4836)).limit(limit).select(*cols, "route").collect()
+        return [{
+            "step": r["step"], "day": r["day"], "hour": r["hour"], "type": r["type"], "amount": r["amount"],
+            "nameOrig": r["nameOrig"], "nameDest": r["nameDest"], "oldbalanceOrg": r["oldbalanceOrg"],
+            "newbalanceOrig": r["newbalanceOrig"], "nInHour": r["n_in_hour"] or 0,
+            "transfersInDay": r["transfers_in_day"] or 0, "rules": [rid for rid, column in RULE_COLS if r[column]],
+            "datasetFraudLabel": r["isFraud"], "route": r["route"],
+        } for r in recs]
+    engine["missed"] = examples(fraud & ~F.col("engine_alert"), 60)
+    engine["false_alarms"] = examples(~fraud & F.col("engine_alert"), 60)
+    engine["caught"] = examples(fraud & F.col("engine_alert"), 30)
     miss_rows = (flagged.filter(missed_cond).orderBy(F.rand(4836)).limit(60)
                  .select(*cols, "p99").collect())
     missed_rows = [{
         "step": r["step"], "day": r["day"], "hour": r["hour"], "type": r["type"], "amount": r["amount"],
         "nameOrig": r["nameOrig"], "nameDest": r["nameDest"], "oldbalanceOrg": r["oldbalanceOrg"],
         "newbalanceOrig": r["newbalanceOrig"], "nInHour": r["n_in_hour"] or 0,
-        "transfersInDay": r["transfers_in_day"] or 0, "rules": ["account_drain"] if r["rule_drain"] else [],
+        "transfersInDay": r["transfers_in_day"] or 0, "rules": [rid for rid, column in RULE_COLS if r[column]],
         "datasetFraudLabel": 1,
     } for r in miss_rows]
 
     # Pool for the chat's random samples: every isFraud row plus a uniform random share of the rest.
     plain_n = max(int(totals["n"]) - int(totals["fraud_n"]), 1)
     pool_cols = ["step", "day", "hour", "type", "amount", "rule_large", "rule_burst", "rule_frequent", "rule_drain",
-                 "isFraud"]
+                 "rule_pass", "rule_night", "rule_max", "route", "isFraud"]
     pool = (flagged.filter(fraud).select(*pool_cols)
             .unionByName(flagged.filter(~fraud).sample(fraction=min(1.0, SAMPLE_POOL_PLAIN * 1.1 / plain_n),
                                                        seed=4836).limit(SAMPLE_POOL_PLAIN).select(*pool_cols))
@@ -420,12 +482,14 @@ def analyse(frame):
                                   "accounts": k["freq_accounts"], "label_overlap": k["freq_overlap"]},
             "account_drain": {"transactions": k["drain_n"], "amount": k["drain_amount"],
                               "accounts": k["drain_accounts"], "label_overlap": k["drain_overlap"]},
+            **{rid: {"transactions": k[f"{rid}_n"], "amount": k[f"{rid}_amount"], "accounts": k[f"{rid}_accounts"],
+                     "label_overlap": k[f"{rid}_overlap"]} for rid, _c in RULE_COLS[4:]},
         },
         "top_destinations": dests,
         "top_customer_receivers": top(flagged.filter(customer_dest), "nameDest", 10, with_unusual=True),
         "top_transfer_receivers": top(flagged.filter(customer_dest & (F.col("type") == "TRANSFER")), "nameDest", 8),
         "flagged": flagged_rows,
-        "rule_mix": rule_mix, "fraud_profile": fraud_profile, "missed": missed_rows,
+        "rule_mix": rule_mix, "fraud_profile": fraud_profile, "missed": missed_rows, "observations": observations, "fraud_engine": engine,
         "p99_by_type": p99_by_type,
         "spark_version": frame.sparkSession.version,
         "pool": pool_rows,
@@ -445,7 +509,7 @@ def main():
         pieces = analyse(frame)
         dropped = cleaning["raw"] - cleaning["kept"]
         partial = cleaning["raw"] != PUBLISHED_ROWS
-        note = ("Potentially unusual rows come from four predefined rules (Rule 4 added after the label comparison). "
+        note = ("Potentially unusual rows match at least one of seven rules (Rules 4-7 come from observing fraud). "
                 "They are not confirmed fraud. The isFraud column is only used afterwards, as a comparison.")
         if partial:
             note = f"Read {cleaning['raw']:,} rows, not the published {PUBLISHED_ROWS:,}. " + note

@@ -51,8 +51,11 @@ def sample_insights(rows, results=None):
     burst = sum(int(r.get("rule_burst") or 0) for r in rows)
     frequent = sum(int(r.get("rule_frequent") or 0) for r in rows)
     drain = sum(int(r.get("rule_drain") or 0) for r in rows)
-    any_rule = [r for r in rows if r.get("rule_large") or r.get("rule_burst") or r.get("rule_frequent")
-                or r.get("rule_drain")]
+    passes = sum(int(r.get("rule_pass") or 0) for r in rows)
+    night = sum(int(r.get("rule_night") or 0) for r in rows)
+    maxed = sum(int(r.get("rule_max") or 0) for r in rows)
+    cols = ("rule_large", "rule_burst", "rule_frequent", "rule_drain", "rule_pass", "rule_night", "rule_max")
+    any_rule = [r for r in rows if any(r.get(c) for c in cols)]
     caught = sum(int(r["isFraud"]) for r in any_rule)
     kpis = (results or {}).get("kpis") or {}
     ledger_avg = (kpis.get("amount") or 0) / kpis["transactions"] if kpis.get("transactions") else 0
@@ -67,7 +70,7 @@ def sample_insights(rows, results=None):
         "hours": [{"hour": h, "rows": c} for h, c in enumerate(hours)],
         "peak_hour": max(range(24), key=lambda h: hours[h]),
         "bins": [{"label": k, "rows": v} for k, v in bins.items()],
-        "large": large, "burst": burst, "frequent": frequent, "drain": drain, "flagged": len(any_rule), "caught": caught,
+        "large": large, "burst": burst, "frequent": frequent, "drain": drain, "pass": passes, "night": night, "max": maxed, "flagged": len(any_rule), "caught": caught,
         "has_rules": "rule_large" in rows[0], "days": (days[0], days[-1]) if days else (0, 0),
     }
 
@@ -99,7 +102,8 @@ def findings(ins):
     if ins.get("has_rules"):
         out.append(f"<b>{ins['flagged']:,}</b> rows ({ins['flagged'] / ins['rows']:.0%}) are flagged by at least one "
                    f"rule: Rule 1 (large amount) {ins['large']:,}, Rule 2 (burst) {ins['burst']:,}, Rule 3 "
-                   f"(frequent transfers) {ins['frequent']:,}, Rule 4 (account emptied) {ins['drain']:,}. "
+                   f"(frequent transfers) {ins['frequent']:,}, Rule 4 (account emptied) {ins['drain']:,}, Rule 5 "
+                   f"(pass-through) {ins['pass']:,}, Rule 6 (night) {ins['night']:,}, Rule 7 (10M) {ins['max']:,}. "
                    "A row can match more than one rule.")
         if ins["fraud"]:
             out.append(f"Of the {ins['fraud']:,} isFraud rows here, <b>{ins['caught']:,}</b> "

@@ -1,38 +1,44 @@
 """Classification metrics for the rules, scored against the file's isFraud label.
 
 A rule set predicts "fraud" for a row when at least one of its rules fires. Everything is computed from
-results["rule_mix"] (Spark's row count and isFraud count for every rule combination), so any subset of rules can
-be scored exactly without another Spark run.
+results["rule_mix"] (Spark's row count and isFraud count for every combination of rules, split into training days
+and test days), so any subset of rules can be scored exactly without another Spark run.
 
 For a bank a missed fraud (false negative) costs more than a false alarm (false positive), so besides F1 we report
 F2, which weights recall twice as much as precision, and FNR, the share of fraud the rules miss.
 """
 
-MIX_KEY = {"large_amount": "large", "burst": "burst", "frequent_transfer": "frequent", "account_drain": "drain"}
-
 RULE_SETS = [
     ("none", "Flag nothing (baseline)", []),
-    ("blind", "Rules 1–3", ["large_amount", "burst", "frequent_transfer"]),
-    ("all", "All 4 rules", ["large_amount", "burst", "frequent_transfer", "account_drain"]),
-    ("r1", "Rule 1 only", ["large_amount"]),
-    ("r4", "Rule 4 only", ["account_drain"]),
+    ("blind", "Rules 1–3 (set before looking)", ["large_amount", "burst", "frequent_transfer"]),
+    ("r4", "Rule 4 · almost emptied", ["account_drain"]),
+    ("r5", "Rule 5 · pass-through", ["pass_through"]),
+    ("r6", "Rule 6 · night", ["night_out"]),
+    ("r7", "Rule 7 · 10M transfer", ["max_transfer"]),
+    ("best", "Rules 4 + 5 (recommended)", ["account_drain", "pass_through"]),
+    ("observed", "Rules 4–7", ["account_drain", "pass_through", "night_out", "max_transfer"]),
+    ("all", "All 7 rules", ["large_amount", "burst", "frequent_transfer", "account_drain", "pass_through",
+                            "night_out", "max_transfer"]),
 ]
+BEST = ["account_drain", "pass_through"]
 
 
 def _div(a, b):
     return a / b if b else 0.0
 
 
-def confusion(results, rule_ids):
-    """TP/FP/FN/TN and the metrics for the rule set 'at least one of rule_ids fires'."""
+def confusion(results, rule_ids, split=None):
+    """TP/FP/FN/TN and the metrics for the rule set 'at least one of rule_ids fires'.
+    split: None = every row, "test" = only the days not used to choose Rules 4-7, "train" = days used."""
     mix = (results or {}).get("rule_mix") or []
+    if split:
+        mix = [m for m in mix if bool(m.get("test")) == (split == "test")]
     if not mix:
         return None
-    keys = [MIX_KEY[r] for r in rule_ids if r in MIX_KEY]
     tp = fp = fn = tn = 0
     for m in mix:
         rows, fraud = int(m["rows"]), int(m["fraud"])
-        if any(m.get(k) for k in keys):
+        if any(m.get(r) for r in rule_ids):
             tp += fraud
             fp += rows - fraud
         else:
@@ -49,5 +55,32 @@ def confusion(results, rule_ids):
     }
 
 
-def all_sets(results):
-    return [(key, label, ids, confusion(results, ids)) for key, label, ids in RULE_SETS]
+def has_split(results):
+    return any(m.get("test") for m in (results or {}).get("rule_mix") or [])
+
+
+def all_sets(results, split=None):
+    return [(key, label, ids, confusion(results, ids, split)) for key, label, ids in RULE_SETS]
+
+
+def engine_scores(results):
+    """Final metrics of the fraud engine: one decision per transaction (alert or clear) against isFraud."""
+    routes = ((results or {}).get("fraud_engine") or {}).get("routes") or {}
+    if not routes:
+        return None
+    tp = fp = fn = tn = 0
+    for route, r in routes.items():
+        rows, fraud = int(r["rows"]), int(r["fraud"])
+        if route.startswith("alert"):
+            tp, fp = tp + fraud, fp + rows - fraud
+        else:
+            fn, tn = fn + fraud, tn + rows - fraud
+    precision, recall = _div(tp, tp + fp), _div(tp, tp + fn)
+    return {
+        "tp": tp, "fp": fp, "fn": fn, "tn": tn, "n": tp + fp + fn + tn,
+        "precision": precision, "recall": recall,
+        "accuracy": _div(tp + tn, tp + fp + fn + tn),
+        "f1": _div(2 * precision * recall, precision + recall),
+        "f2": _div(5 * precision * recall, 4 * precision + recall),
+        "fpr": _div(fp, fp + tn), "fnr": _div(fn, fn + tp),
+    }

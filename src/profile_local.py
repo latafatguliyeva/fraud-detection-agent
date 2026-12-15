@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib" / "python"))
 
 from paysim_analyst.assemble import build_payload, write, write_pool  # noqa: E402
-from paysim_analyst.rules import (DRAIN_TOLERANCE, DRAIN_TYPES, BURST_MIN, HIST_EDGES, HIST_LABELS, PERCENTILE,  # noqa: E402
+from paysim_analyst.rules import (DRAIN_LEFT_MAX, DRAIN_TYPES, MAX_TRANSFER, NIGHT_END_HOUR, OUT_TYPES,
+                                  BURST_MIN, HIST_EDGES, HIST_LABELS, PERCENTILE,  # noqa: E402
                                   PUBLISHED_ROWS, SAMPLE_POOL_PLAIN, TRANSFER_DAY_MIN, TYPES)
 
 OUT = ROOT / "data" / "output" / "results.json"
@@ -103,6 +104,12 @@ def _rules_of(row):
         found.append("frequent_transfer")
     if row.rule_drain:
         found.append("account_drain")
+    if row.rule_pass:
+        found.append("pass_through")
+    if row.rule_night:
+        found.append("night_out")
+    if row.rule_max:
+        found.append("max_transfer")
     return found
 
 
@@ -123,10 +130,18 @@ def analyse(df):
     df = df.join(transfers, on=["nameDest", "day"])
     df["transfers_in_day"] = df["transfers_in_day"].fillna(0).astype(int)
     df["rule_frequent"] = df["type"].eq("TRANSFER") & (df["transfers_in_day"] >= TRANSFER_DAY_MIN)
+    left = df["oldbalanceOrg"] - df["amount"]
     df["rule_drain"] = (df["type"].isin(DRAIN_TYPES) & (df["oldbalanceOrg"] > 0)
-                        & ((df["amount"] - df["oldbalanceOrg"]).abs() <= DRAIN_TOLERANCE))
+                        & (left >= -0.01) & (left <= DRAIN_LEFT_MAX * df["oldbalanceOrg"]))
+    out_leg = df["type"].isin(OUT_TYPES)
+    pairs = (df.loc[df["type"].eq("TRANSFER"), ["step", "amount"]].drop_duplicates()
+             .merge(df.loc[df["type"].eq("CASH_OUT"), ["step", "amount"]].drop_duplicates(), on=["step", "amount"]))
+    has_pair = pd.MultiIndex.from_frame(df[["step", "amount"]]).isin(pd.MultiIndex.from_frame(pairs))
+    df["rule_pass"] = out_leg & pd.Series(has_pair, index=df.index)
+    df["rule_night"] = df["type"].isin(OUT_TYPES) & (df["hour"] < NIGHT_END_HOUR)
+    df["rule_max"] = df["type"].eq("TRANSFER") & (df["amount"] == MAX_TRANSFER)
     df["blind"] = df["rule_large"] | df["rule_burst"] | df["rule_frequent"]
-    df["is_unusual"] = df["blind"] | df["rule_drain"]
+    df["is_unusual"] = df["blind"] | df["rule_drain"] | df["rule_pass"] | df["rule_night"] | df["rule_max"]
 
     out_types = {"CASH_OUT", "PAYMENT", "TRANSFER", "DEBIT"}
     ledger = (
@@ -259,22 +274,28 @@ def analyse(df):
             "burst": rule_block(df["rule_burst"]),
             "frequent_transfer": rule_block(df["rule_frequent"]),
             "account_drain": rule_block(df["rule_drain"], "nameOrig"),
+            "pass_through": rule_block(df["rule_pass"], "nameOrig"),
+            "night_out": rule_block(df["rule_night"], "nameOrig"),
+            "max_transfer": rule_block(df["rule_max"], "nameOrig"),
         },
         "top_destinations": dests.rename(columns={"nameDest": "account"}).to_dict("records"),
         "top_customer_receivers": receivers.rename(columns={"nameDest": "account"}).to_dict("records"),
         "top_transfer_receivers": transfer_receivers.rename(columns={"nameDest": "account"}).to_dict("records"),
         "pool": _pool(df),
-        "rule_mix": [{"large": k[0], "burst": k[1], "frequent": k[2], "drain": k[3], "rows": int(g["n"]),
-                      "fraud": int(g["f"])}
+        "rule_mix": [{"large_amount": k[0], "burst": k[1], "frequent_transfer": k[2], "account_drain": k[3],
+                      "pass_through": k[4], "night_out": k[5], "max_transfer": k[6],
+                      "rows": int(g["n"]), "fraud": int(g["f"])}
                      for k, g in df.assign(n=1, f=df["isFraud"].eq(1).astype(int))
-                     .groupby(["rule_large", "rule_burst", "rule_frequent", "rule_drain"])[["n", "f"]].sum().iterrows()],
+                     .groupby(["rule_large", "rule_burst", "rule_frequent", "rule_drain", "rule_pass", "rule_night",
+                               "rule_max"])[["n", "f"]].sum().iterrows()],
         "flagged": flagged,
         "p99_by_type": {key: float(value) for key, value in p99_map.items()},
     }
 
 
 def _pool(df):
-    cols = ["step", "day", "hour", "type", "amount", "rule_large", "rule_burst", "rule_frequent", "rule_drain", "isFraud"]
+    cols = ["step", "day", "hour", "type", "amount", "rule_large", "rule_burst", "rule_frequent", "rule_drain", "rule_pass",
+            "rule_night", "rule_max", "isFraud"]
     fraud = df.loc[df["isFraud"].eq(1), cols]
     plain = df.loc[~df["isFraud"].eq(1), cols]
     plain = plain.sample(n=min(SAMPLE_POOL_PLAIN, len(plain)), random_state=4836)

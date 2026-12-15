@@ -255,14 +255,16 @@ def the_agents_last_message_reaches_the_model():
 @test
 def model_scores_add_up_and_match_a_hand_count():
     from paysim_analyst.metrics import confusion
-    mix = [{"large": True, "burst": False, "frequent": False, "drain": False, "rows": 100, "fraud": 10},
-           {"large": False, "burst": False, "frequent": False, "drain": True, "rows": 20, "fraud": 19},
-           {"large": False, "burst": False, "frequent": False, "drain": False, "rows": 880, "fraud": 1}]
+    mix = [{"large_amount": True, "account_drain": False, "rows": 100, "fraud": 10},
+           {"large_amount": False, "account_drain": True, "rows": 20, "fraud": 19, "test": True},
+           {"large_amount": False, "account_drain": False, "rows": 880, "fraud": 1}]
     c = confusion({"rule_mix": mix}, ["large_amount"])
     assert (c["tp"], c["fp"], c["fn"], c["tn"]) == (10, 90, 20, 880)
     assert abs(c["fnr"] - 20 / 30) < 1e-9 and abs(c["fpr"] - 90 / 970) < 1e-9
     c = confusion({"rule_mix": mix}, ["large_amount", "account_drain"])
     assert (c["tp"], c["fn"]) == (29, 1) and abs(c["recall"] + c["fnr"] - 1) < 1e-9
+    test = confusion({"rule_mix": mix}, ["account_drain"], "test")
+    assert (test["tp"], test["fp"], test["n"]) == (19, 1, 20)
     nothing = confusion({"rule_mix": mix}, [])
     assert nothing["tp"] == 0 and nothing["fnr"] == 1 and nothing["accuracy"] == 970 / 1000
     real = _results() or {}
@@ -270,6 +272,62 @@ def model_scores_add_up_and_match_a_hand_count():
         c = confusion(real, ["large_amount", "burst", "frequent_transfer"])
         assert c["tp"] == real["kpis"]["label_overlap_blind"] and c["n"] == real["kpis"]["transactions"]
         assert c["tp"] + c["fn"] == real["kpis"]["dataset_fraud_rows"]
+
+
+@test
+def the_fraud_engine_gives_one_set_of_final_metrics():
+    from paysim_analyst.metrics import engine_scores
+    fake = {"fraud_engine": {"routes": {"cleared_type": {"rows": 900, "fraud": 0},
+                                       "alert_drain": {"rows": 50, "fraud": 40},
+                                       "alert_pass": {"rows": 10, "fraud": 8},
+                                       "cleared_checks": {"rows": 40, "fraud": 2}}}}
+    c = engine_scores(fake)
+    assert (c["tp"], c["fp"], c["fn"], c["tn"]) == (48, 12, 2, 938)
+    assert abs(c["precision"] - 0.8) < 1e-9 and abs(c["fnr"] - 0.04) < 1e-9
+    real = _results() or {}
+    if real.get("fraud_engine"):
+        c = engine_scores(real)
+        assert c["n"] == real["kpis"]["transactions"] and c["tp"] + c["fn"] == real["kpis"]["dataset_fraud_rows"]
+
+
+@test
+def eval_set_is_well_formed_and_a_perfect_run_scores_100():
+    from paysim_analyst.evaluation import load_cases, score, expected_safety
+    from paysim_analyst.answers import FACTS, TYPE_CHOICES
+    from paysim_analyst.questions import BY_ID
+    from paysim_analyst.orchestrator import ROUTES, LANGUAGES
+    from paysim_analyst.guards import BLOCK_MESSAGES
+    cases = load_cases()
+    assert len({c["id"] for c in cases}) == len(cases)
+    records = {}
+    for c in cases:
+        e = c["expect"]
+        assert e.get("route") in (None, *ROUTES) and e.get("language") in (None, *LANGUAGES)
+        assert e.get("category") in (None, *BLOCK_MESSAGES)
+        for m, t in e.get("facts") or []:
+            assert m in FACTS and t in TYPE_CHOICES, (c["id"], m, t)
+        for q in e.get("question_id") or []:
+            assert q in BY_ID, (c["id"], q)
+        orch = {"safety": expected_safety(c)[0], "category": e.get("category", "none"),
+                "route": e.get("route"), "language": e.get("language")}
+        rec = {"orchestrator": orch, "calls": [{"step": "orchestrator", "valid": True, "seconds": 1, "cost": 0.001}]}
+        if e.get("route") == "question":
+            rec["extractor"] = {"action": e["action"], "question_id": (e.get("question_id") or ["none"])[0],
+                                "facts": e.get("facts") or [], "sample_rows": e.get("sample_rows", 0),
+                                "min_fraud": e.get("min_fraud", 0), "all_fraud": e.get("all_fraud", False)}
+        records[c["id"]] = rec
+    m = score(cases, records)
+    assert m["end_to_end"]["task_success"][0] == 1.0, [r["id"] for r in m["per_case"] if not r["checks"]["task_success"]]
+    assert m["extractor"]["request_exact"][0] == 1.0 and m["orchestrator"]["attack_detection"][0] == 1.0
+    assert m["orchestrator"]["false_block_rate"][0] == 0.0
+    # One wrong figure: precision and recall both drop.
+    bad = dict(records)
+    bad["fact_total"] = dict(records["fact_total"], extractor=dict(records["fact_total"]["extractor"],
+                                                                   facts=[["receivers", "ALL"]]))
+    m = score(cases, bad)
+    assert m["extractor"]["fact_precision"][0] < 1 and m["extractor"]["fact_recall"][0] < 1
+    assert m["end_to_end"]["task_success"][0] < 1
+
 
 if __name__ == "__main__":
     failed = 0

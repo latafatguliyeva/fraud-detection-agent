@@ -42,7 +42,8 @@ QUESTIONS = [
         "id": "labels",
         "label": "Compare with the fraud label",
         "about": "the isFraud column, how many labeled rows the rules also catch, the rules scored as a fraud model "
-                 "(precision, recall, F1, F2, accuracy, FPR, FNR, confusion matrix), isFlaggedFraud, ledger breaks",
+                 "the fraud engine (type check, then account almost emptied, then pass-through) and its final "
+                 "metrics (precision, recall, F1, F2, accuracy, FPR, FNR, confusion matrix), isFlaggedFraud, ledger breaks",
         "next": ["Explain the rules", "Show flagged transactions", "Overview of the ledger", "How the data was cleaned"],
     },
     {
@@ -54,7 +55,9 @@ QUESTIONS = [
     {
         "id": "rules",
         "label": "Explain the rules",
-        "about": "what the four rules are (large amount, burst, frequent transfer, account emptied), their thresholds, why they are not a fraud model",
+        "about": "what the seven rules are (large amount, burst, frequent transfer, account emptied, pass-through, "
+                 "night-time money out, maximum-size transfer), their thresholds, how Rules 4-7 were observed, why "
+                 "they are not a fraud model",
         "next": ["Overview of the ledger", "Unusually large amounts", "Frequent transfers", "How the data was cleaned"],
     },
     {

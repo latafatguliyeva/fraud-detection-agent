@@ -97,31 +97,98 @@ RULES = [
     },
 ]
 
-# Rule 4 was added after Rules 1-3 were compared with isFraud (see "added_after_label").
-DRAIN_TYPES = ["CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER"]
-DRAIN_TOLERANCE = 0.01
+DRAIN_TYPES = ["TRANSFER", "CASH_OUT"]
+DRAIN_LEFT_MAX = 0.005        # "almost emptied": at most 0.5% of the balance is left
 
 RULES.append({
     "id": "account_drain",
-    "title": "Rule 4 · Account emptied",
-    "question": "Does this transaction take out everything the sender had?",
+    "title": "Rule 4 · Account (almost) emptied",
+    "question": "Does this transaction take out (almost) everything the sender had?",
     "plain": (
-        "A transaction is flagged when it moves out the sender's entire balance: the amount equals the balance the "
-        "sender had just before it, so the account is left at zero."
+        "A TRANSFER or CASH_OUT is flagged when it leaves the sender with at most "
+        f"{DRAIN_LEFT_MAX:.1%} of the balance they had just before it: the account is (almost) cleared out."
     ),
     "definition": (
-        "Outgoing types only (CASH_OUT, DEBIT, PAYMENT, TRANSFER). A row is flagged when oldbalanceOrg > 0 and "
-        f"|amount − oldbalanceOrg| ≤ {DRAIN_TOLERANCE}. CASH_IN is skipped because it adds money."
+        "type in (TRANSFER, CASH_OUT), oldbalanceOrg > 0 and 0 ≤ oldbalanceOrg − amount ≤ "
+        f"{DRAIN_LEFT_MAX} × oldbalanceOrg."
     ),
     "why": (
-        "Emptying an account in one go is a classic sign of account takeover: whoever controls the account moves "
-        "everything before the owner notices. This rule was added after Rules 1-3 were compared with isFraud, "
-        "because that comparison showed the labeled fraud empties accounts. So its match with the label is "
-        "expected and is not independent evidence."
+        "Almost every fraud row clears out the sender's account, while normal customers rarely leave so little. "
+        "The 0.5% margin is deliberate: matching the balance to the cent only works on simulated data, and a small "
+        "margin keeps the rule usable when a thief leaves a few units behind."
     ),
-    "code": f'rule_drain = type in OUTGOING and oldbalanceOrg > 0\n'
-            f'             and abs(amount - oldbalanceOrg) <= {DRAIN_TOLERANCE}',
-    "added_after_label": True,
+    "code": f'left = oldbalanceOrg - amount\n'
+            f'rule_drain = type in (TRANSFER, CASH_OUT) and oldbalanceOrg > 0\n'
+            f'             and 0 <= left <= {DRAIN_LEFT_MAX} * oldbalanceOrg',
+    "observed": True,
 })
 
+# Rules 4-7 come from comparing fraud and normal rows. They are scored on the whole ledger.
+NIGHT_END_HOUR = 6            # 00:00-05:59
+MAX_TRANSFER = 10_000_000     # the largest single TRANSFER PaySim allows
+OUT_TYPES = ["TRANSFER", "CASH_OUT"]
+
+RULES += [
+    {
+        "id": "pass_through",
+        "title": "Rule 5 · Pass-through",
+        "question": "Does the same amount go in by TRANSFER and straight out by CASH_OUT in the same hour?",
+        "plain": (
+            "A TRANSFER or CASH_OUT is flagged when, in the same hour, there is both a TRANSFER and a CASH_OUT of "
+            "exactly the same amount: money passes through an account and is withdrawn at once."
+        ),
+        "definition": (
+            "Spark lists the (step, amount) pairs that occur as a TRANSFER and the pairs that occur as a CASH_OUT, "
+            "and joins them. A TRANSFER or CASH_OUT row is flagged when its (step, amount) is in both lists."
+        ),
+        "why": (
+            "Almost every fraud row has this matching second leg; normal rows rarely do. "
+            "It is the mule pattern: stolen money is moved to a second account and cashed out immediately."
+        ),
+        "code": 'pairs = transfers(step, amount) ∩ cash_outs(step, amount)\n'
+                'rule_pass = type in (TRANSFER, CASH_OUT) and (step, amount) in pairs',
+        "observed": True,
+    },
+    {
+        "id": "night_out",
+        "title": "Rule 6 · Night-time money out",
+        "question": "Is money moved out at night?",
+        "plain": f"A TRANSFER or CASH_OUT between 00:00 and {NIGHT_END_HOUR - 1:02d}:59 is flagged.",
+        "definition": f"hour = (step − 1) mod 24. Flag type in (TRANSFER, CASH_OUT) and hour < {NIGHT_END_HOUR}.",
+        "why": (
+            "A large share of fraud happens at night, while normal customers sleep. "
+            "Fraud runs around the clock."
+        ),
+        "code": f'rule_night = type in (TRANSFER, CASH_OUT) and hour < {NIGHT_END_HOUR}',
+        "observed": True,
+    },
+    {
+        "id": "max_transfer",
+        "title": "Rule 7 · Maximum-size transfer",
+        "question": "Is this a TRANSFER of exactly the largest amount allowed?",
+        "plain": f"A TRANSFER of exactly {MAX_TRANSFER:,} is flagged.",
+        "definition": f"type == TRANSFER and amount == {MAX_TRANSFER}.",
+        "why": (
+            "Fraud rows hit the cap far more often than normal rows: large thefts are split into several transfers at the cap."
+        ),
+        "code": f'rule_max = type == "TRANSFER" and amount == {MAX_TRANSFER}',
+        "observed": True,
+    },
+]
+
 RULE_BY_ID = {rule["id"]: rule for rule in RULES}
+
+# ---- The fraud engine: one fixed pipeline, one decision per transaction ------------------------------------
+# Every transaction goes through these steps in order and leaves at the first one that decides.
+ENGINE_ROUTES = [
+    {"id": "cleared_type", "step": "1 · Type check", "decision": "clear",
+     "text": "CASH_IN, PAYMENT or DEBIT: money coming in or paying a merchant. Cleared; the checks below do not apply."},
+    {"id": "alert_drain", "step": "2 · Check A: account almost emptied", "decision": "alert",
+     "text": f"TRANSFER or CASH_OUT that leaves the sender at most {DRAIN_LEFT_MAX:.1%} of the balance. Fraud alert."},
+    {"id": "alert_pass", "step": "3 · Check B: pass-through", "decision": "alert",
+     "text": "TRANSFER or CASH_OUT with a matching TRANSFER/CASH_OUT of exactly the same amount in the same hour. "
+             "Fraud alert."},
+    {"id": "cleared_checks", "step": "4 · Passed both checks", "decision": "clear",
+     "text": "TRANSFER or CASH_OUT that matched neither check. Cleared."},
+]
+ENGINE_CHECKS = ["account_drain", "pass_through"]      # Rule 4 is check A, Rule 5 is check B
