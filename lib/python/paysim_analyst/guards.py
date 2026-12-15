@@ -19,7 +19,7 @@ DOMAIN_TERMS = (
 BLOCK_MESSAGES = {
     "prompt_injection": (
         "I can only answer questions about this PaySim ledger. "
-        "Ask about amounts, types, the seven rules, or the project code."
+        "Ask about amounts, types, the five rules, or the project code."
     ),
     "customer_data": (
         "I can't look up one account or repeat ledger rows in the chat. "

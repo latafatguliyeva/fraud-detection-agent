@@ -277,17 +277,22 @@ def model_scores_add_up_and_match_a_hand_count():
 @test
 def the_fraud_engine_gives_one_set_of_final_metrics():
     from paysim_analyst.metrics import engine_scores
-    fake = {"fraud_engine": {"routes": {"cleared_type": {"rows": 900, "fraud": 0},
-                                       "alert_drain": {"rows": 50, "fraud": 40},
-                                       "alert_pass": {"rows": 10, "fraud": 8},
-                                       "cleared_checks": {"rows": 40, "fraud": 2}}}}
-    c = engine_scores(fake)
+    test_days = {"cleared_type": {"rows": 900, "fraud": 0}, "alert_drain": {"rows": 50, "fraud": 40},
+                 "alert_pass": {"rows": 10, "fraud": 8}, "cleared_checks": {"rows": 40, "fraud": 2}}
+    fake = {"fraud_engine": {"routes": {"alert_drain": {"rows": 1, "fraud": 1}},
+                             "by_split": {"test": test_days, "train": {}}}}
+    c = engine_scores(fake)                               # the default score is the test days
     assert (c["tp"], c["fp"], c["fn"], c["tn"]) == (48, 12, 2, 938)
     assert abs(c["precision"] - 0.8) < 1e-9 and abs(c["fnr"] - 0.04) < 1e-9
+    assert engine_scores(fake, None)["n"] == 1 and engine_scores(fake, "train") is None
     real = _results() or {}
-    if real.get("fraud_engine"):
-        c = engine_scores(real)
-        assert c["n"] == real["kpis"]["transactions"] and c["tp"] + c["fn"] == real["kpis"]["dataset_fraud_rows"]
+    if (real.get("fraud_engine") or {}).get("by_split"):
+        every, test, train = engine_scores(real, None), engine_scores(real), engine_scores(real, "train")
+        assert every["n"] == real["kpis"]["transactions"] and every["tp"] + every["fn"] == real["kpis"]["dataset_fraud_rows"]
+        assert test["n"] + train["n"] == every["n"] and test["tp"] + train["tp"] == every["tp"]
+        assert test["n"] and train["n"]
+        from paysim_analyst.metrics import confusion   # the rule_mix split and the engine split agree
+        assert confusion(real, ["account_drain", "pass_through"], "test")["n"] == test["n"]
 
 
 @test

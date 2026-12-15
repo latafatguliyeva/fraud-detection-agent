@@ -55,9 +55,9 @@ QUESTIONS = [
     {
         "id": "rules",
         "label": "Explain the rules",
-        "about": "what the seven rules are (large amount, burst, frequent transfer, account emptied, pass-through, "
-                 "night-time money out, maximum-size transfer), their thresholds, how Rules 4-7 were observed, why "
-                 "they are not a fraud model",
+        "about": "what the five rules are (large amount, burst, frequent transfer, account emptied, pass-through), "
+                 "their thresholds, how Rules 4-5 were observed on the training days, the train/test split by "
+                 "simulated day, why Rules 1-3 alone are not a fraud model",
         "next": ["Overview of the ledger", "Unusually large amounts", "Frequent transfers", "How the data was cleaned"],
     },
     {

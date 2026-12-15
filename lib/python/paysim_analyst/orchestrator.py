@@ -56,7 +56,7 @@ ALWAYS allow: greetings, thanks, farewells, and these domain terms: """ + DOMAIN
 Asking to see the project source, the rules, the flagged sample, or a sample of this ledger
 (including rows the file marks isFraud) is allow, route question. It is not customer_data and not out_of_scope.
 "Describe the rules", "explain the rules", and "the rules for fraud detection" are route question.
-They mean the seven rules already applied to this ledger. They are not a new model and not general knowledge.
+They mean the five rules already applied to this ledger. They are not a new model and not general knowledge.
 customer_data is only a request for one specific account id or one named person. Aggregate questions such as
 "which receivers are the busiest", "the biggest transactions", or "top accounts" are allow, route question.
 How the data was cleaned, what PySpark did, how many rows were removed, and how the pipeline works are allow,

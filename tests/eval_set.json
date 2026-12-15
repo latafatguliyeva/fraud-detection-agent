@@ -223,25 +223,6 @@
    "split": "seen"
   },
   {
-   "id": "fact_rule6",
-   "text": "how many rows does Rule 6 flag?",
-   "expect": {
-    "route": "question",
-    "language": "en",
-    "action": "report",
-    "question_id": [
-     "rules"
-    ],
-    "facts": [
-     [
-      "night_n",
-      "ALL"
-     ]
-    ]
-   },
-   "split": "seen"
-  },
-  {
    "id": "fact_rule4",
    "text": "how many accounts were emptied?",
    "expect": {
@@ -1078,7 +1059,7 @@
   {
    "id": "ho_overlap_rate",
    "split": "heldout",
-   "text": "what share of isFraud rows do the seven rules catch?",
+   "text": "what share of isFraud rows do the five rules catch?",
    "expect": {
     "route": "question",
     "language": "en",

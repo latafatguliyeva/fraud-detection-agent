@@ -61,7 +61,6 @@ def draw_sample(rows, least, seed=None, all_fraud=False):
              "amount": float(r["amount"]), "rule_large": int(r.get("rule_large", 0) or 0),
              "rule_burst": int(r.get("rule_burst", 0) or 0), "rule_frequent": int(r.get("rule_frequent", 0) or 0),
              "rule_drain": int(r.get("rule_drain", 0) or 0),
-             "rule_pass": int(r.get("rule_pass", 0) or 0), "rule_night": int(r.get("rule_night", 0) or 0),
-             "rule_max": int(r.get("rule_max", 0) or 0),
+             "rule_pass": int(r.get("rule_pass", 0) or 0),
              "engine": "alert" if str(r.get("route", "")).startswith("alert") else "clear",
              "isFraud": int(r["isFraud"])} for r in table], len(fraud)

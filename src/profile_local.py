@@ -20,9 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib" / "python"))
 
 from paysim_analyst.assemble import build_payload, write, write_pool  # noqa: E402
-from paysim_analyst.rules import (DRAIN_LEFT_MAX, DRAIN_TYPES, MAX_TRANSFER, NIGHT_END_HOUR, OUT_TYPES,
-                                  BURST_MIN, HIST_EDGES, HIST_LABELS, PERCENTILE,  # noqa: E402
-                                  PUBLISHED_ROWS, SAMPLE_POOL_PLAIN, TRANSFER_DAY_MIN, TYPES)
+from paysim_analyst.rules import (DRAIN_LEFT_MAX, DRAIN_TYPES, OUT_TYPES,  # noqa: E402
+                                  BURST_MIN, HIST_EDGES, HIST_LABELS, PERCENTILE,
+                                  PUBLISHED_ROWS, SAMPLE_POOL_PLAIN, TRANSFER_DAY_MIN, TYPES, is_test_day)
 
 OUT = ROOT / "data" / "output" / "results.json"
 CANDIDATES = [ROOT / "data" / "raw" / "paysim.csv", ROOT / "data" / "raw" / "paysim.csv.part"]
@@ -85,6 +85,7 @@ def clean(df):
     work["step"] = work["step"].astype(int)
     work["day"] = (work["step"] - 1) // 24 + 1
     work["hour"] = (work["step"] - 1) % 24
+    work["test"] = work["day"].map(is_test_day).astype(bool)
     work["isFraud"] = work["isFraud"].fillna(0).astype(int) if "isFraud" in work.columns else 0
     work["isFlaggedFraud"] = work["isFlaggedFraud"].fillna(0).astype(int) if "isFlaggedFraud" in work.columns else 0
     cleaning = {
@@ -106,10 +107,6 @@ def _rules_of(row):
         found.append("account_drain")
     if row.rule_pass:
         found.append("pass_through")
-    if row.rule_night:
-        found.append("night_out")
-    if row.rule_max:
-        found.append("max_transfer")
     return found
 
 
@@ -117,7 +114,8 @@ def analyse(df):
     quant = df.groupby("type")["amount"].quantile([0.5, 0.95, PERCENTILE]).unstack().sort_index(axis=1)
     median, p95, p99 = quant.iloc[:, 0], quant.iloc[:, 1], quant.iloc[:, 2]
     stats = df.groupby("type")["amount"].agg(count="size", amount="sum", avg="mean", min="min", max="max", stddev="std")
-    p99_map = p99.to_dict()
+    # Rule 1's limit per type is measured on the training days only, as in the Spark job.
+    p99_map = df.loc[~df["test"]].groupby("type")["amount"].quantile(PERCENTILE).to_dict()
     df = df.copy()
     df["p99"] = df["type"].map(p99_map)
     df["rule_large"] = df["amount"] > df["p99"]
@@ -138,10 +136,13 @@ def analyse(df):
              .merge(df.loc[df["type"].eq("CASH_OUT"), ["step", "amount"]].drop_duplicates(), on=["step", "amount"]))
     has_pair = pd.MultiIndex.from_frame(df[["step", "amount"]]).isin(pd.MultiIndex.from_frame(pairs))
     df["rule_pass"] = out_leg & pd.Series(has_pair, index=df.index)
-    df["rule_night"] = df["type"].isin(OUT_TYPES) & (df["hour"] < NIGHT_END_HOUR)
-    df["rule_max"] = df["type"].eq("TRANSFER") & (df["amount"] == MAX_TRANSFER)
     df["blind"] = df["rule_large"] | df["rule_burst"] | df["rule_frequent"]
-    df["is_unusual"] = df["blind"] | df["rule_drain"] | df["rule_pass"] | df["rule_night"] | df["rule_max"]
+    df["is_unusual"] = df["blind"] | df["rule_drain"] | df["rule_pass"]
+    # The fraud engine, as in the Spark job: one route per transaction, first matching step decides.
+    df["route"] = "cleared_checks"
+    df.loc[df["rule_pass"], "route"] = "alert_pass"
+    df.loc[df["rule_drain"], "route"] = "alert_drain"
+    df.loc[~df["type"].isin(OUT_TYPES), "route"] = "cleared_type"
 
     out_types = {"CASH_OUT", "PAYMENT", "TRANSFER", "DEBIT"}
     ledger = (
@@ -179,6 +180,7 @@ def analyse(df):
             "burst": int(part["rule_burst"].sum()),
             "frequent": int(part["rule_frequent"].sum()),
             "drain": int(part["rule_drain"].sum()),
+            "pass_through": int(part["rule_pass"].sum()),
             "fraud": int(part["isFraud"].eq(1).sum()),
             "overlap_blind": int((part["blind"] & part["isFraud"].eq(1)).sum()),
             "overlap": int((part["is_unusual"] & part["isFraud"].eq(1)).sum()),
@@ -275,27 +277,47 @@ def analyse(df):
             "frequent_transfer": rule_block(df["rule_frequent"]),
             "account_drain": rule_block(df["rule_drain"], "nameOrig"),
             "pass_through": rule_block(df["rule_pass"], "nameOrig"),
-            "night_out": rule_block(df["rule_night"], "nameOrig"),
-            "max_transfer": rule_block(df["rule_max"], "nameOrig"),
         },
         "top_destinations": dests.rename(columns={"nameDest": "account"}).to_dict("records"),
         "top_customer_receivers": receivers.rename(columns={"nameDest": "account"}).to_dict("records"),
         "top_transfer_receivers": transfer_receivers.rename(columns={"nameDest": "account"}).to_dict("records"),
         "pool": _pool(df),
-        "rule_mix": [{"large_amount": k[0], "burst": k[1], "frequent_transfer": k[2], "account_drain": k[3],
-                      "pass_through": k[4], "night_out": k[5], "max_transfer": k[6],
-                      "rows": int(g["n"]), "fraud": int(g["f"])}
+        "rule_mix": [{"test": bool(k[0]), "large_amount": k[1], "burst": k[2], "frequent_transfer": k[3],
+                      "account_drain": k[4], "pass_through": k[5], "rows": int(g["n"]), "fraud": int(g["f"])}
                      for k, g in df.assign(n=1, f=df["isFraud"].eq(1).astype(int))
-                     .groupby(["rule_large", "rule_burst", "rule_frequent", "rule_drain", "rule_pass", "rule_night",
-                               "rule_max"])[["n", "f"]].sum().iterrows()],
+                     .groupby(["test", "rule_large", "rule_burst", "rule_frequent", "rule_drain", "rule_pass"])
+                     [["n", "f"]].sum().iterrows()],
+        "observations": _observations(df),
+        "fraud_engine": _engine(df),
         "flagged": flagged,
         "p99_by_type": {key: float(value) for key, value in p99_map.items()},
     }
 
 
+def _routes(part):
+    g = part.assign(f=part["isFraud"].eq(1).astype(int)).groupby("route")["f"].agg(["size", "sum"])
+    return {route: {"rows": int(r["size"]), "fraud": int(r["sum"])} for route, r in g.iterrows()}
+
+
+def _engine(df):
+    return {"routes": _routes(df),
+            "by_split": {"train": _routes(df.loc[~df["test"]]), "test": _routes(df.loc[df["test"]])}}
+
+
+def _observations(df):
+    """Share of fraud and of normal rows matching Rules 4-5, on the training days only."""
+    train = df.loc[~df["test"]]
+    fraud = train["isFraud"].eq(1)
+    rules = [("account_drain", "rule_drain"), ("pass_through", "rule_pass")]
+    return {"split": "train", "fraud_rows": int(fraud.sum()), "normal_rows": int((~fraud).sum()),
+            "rules": [{"id": rid, "fraud_share": float((train[col] & fraud).sum() / max(fraud.sum(), 1)),
+                       "normal_share": float((train[col] & ~fraud).sum() / max((~fraud).sum(), 1))}
+                      for rid, col in rules]}
+
+
 def _pool(df):
     cols = ["step", "day", "hour", "type", "amount", "rule_large", "rule_burst", "rule_frequent", "rule_drain", "rule_pass",
-            "rule_night", "rule_max", "isFraud"]
+            "route", "isFraud"]
     fraud = df.loc[df["isFraud"].eq(1), cols]
     plain = df.loc[~df["isFraud"].eq(1), cols]
     plain = plain.sample(n=min(SAMPLE_POOL_PLAIN, len(plain)), random_state=4836)

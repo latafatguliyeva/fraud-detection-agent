@@ -12,3 +12,4 @@ derby.log
 metastore_db/
 .streamlit/secrets.toml
 .env
+data/mapreduce/

@@ -7,7 +7,7 @@ Two kinds of draft:
 The model only sees the drafts with placeholders. Code fills the values after the model has written the sentence.
 """
 
-from paysim_analyst.rules import (BURST_MIN, DRAIN_LEFT_MAX, MAX_TRANSFER, NIGHT_END_HOUR, PERCENTILE, RULES,
+from paysim_analyst.rules import (BURST_MIN, DRAIN_LEFT_MAX, PERCENTILE, RULES,
                                   TRANSFER_DAY_MIN, TYPES)
 
 ALL = "ALL"
@@ -102,12 +102,9 @@ FACTS = {
     "drain_senders": ("Senders whose account was emptied (Rule 4)", "rules", None,
                       lambda r: _n(_rule(r, "account_drain", "accounts"))),
     "pass_n": ("Pass-through rows (Rule 5)", "rules", "pass_through", lambda r: _n(_rule(r, "pass_through"))),
-    "night_n": ("Night-time money-out rows (Rule 6)", "rules", "night", lambda r: _n(_rule(r, "night_out"))),
-    "max_transfer_n": ("TRANSFERs of exactly 10,000,000 (Rule 7)", "rules", "max_transfer",
-                       lambda r: _n(_rule(r, "max_transfer"))),
     "fraud_rows": ("Rows labeled isFraud in the file", "labels", "fraud", _k("dataset_fraud_rows")),
     "label_overlap": ("isFraud rows that also match a rule", "labels", "overlap", _k("label_overlap")),
-    "overlap_rate": ("Share of isFraud rows any of the seven rules catches", "labels", None,
+    "overlap_rate": ("Share of isFraud rows any of the five rules catches", "labels", None,
                      lambda r: _rate(r["kpis"]["label_overlap"], r["kpis"]["dataset_fraud_rows"])),
     "label_overlap_blind": ("isFraud rows caught by Rules 1-3 alone (fixed before looking at the label)", "labels",
                             "overlap_blind", _k("label_overlap_blind")),
@@ -158,7 +155,8 @@ def _score(metric):
 
 _SCORE_NAMES["tp"] = "Fraud caught (true positives)"
 for _m, _name in _SCORE_NAMES.items():
-    FACTS[f"engine_{_m}"] = (f"{_name} of the fraud engine vs. isFraud (final metric)", "labels", None, _score(_m))
+    FACTS[f"engine_{_m}"] = (f"{_name} of the fraud engine vs. isFraud, on the test days (final metric)", "labels",
+                             None, _score(_m))
 FACT_IDS = list(FACTS)
 # Figures about rule hits or the fraud label carry the "not confirmed fraud" caution.
 CAUTION = {"unusual_txns", "unusual_rate", "unusual_amount", "large_n", "burst_n", "burst_receivers", "freq_n",
@@ -261,9 +259,11 @@ def question_draft(question_id, results):
     if question_id == "labels":
         return (
             "The file marks [[fraud_n]] rows with isFraud. The fraud engine sends every transaction through a type "
-            "check, then 'account almost emptied', then 'pass-through'. It catches [[engine_tp]] of them (recall "
-            "[[engine_recall]]) with precision [[engine_precision]] and FNR [[engine_fnr]]. Rules 1-3 alone, set before "
-            "looking at the label, catch only [[overlap_blind_n]] ([[overlap_blind_rate]]). A match is a comparison, "
+            "check, then 'account almost emptied', then 'pass-through'. Its checks were chosen on the odd simulated "
+            "days and it is scored on the even days, which were not used to choose them. There it catches "
+            "[[engine_tp]] of [[engine_fraud_n]] frauds (recall [[engine_recall]]) with precision "
+            "[[engine_precision]] and FNR [[engine_fnr]]. Across all days, Rules 1-3 alone, set before "
+            "looking at the label, catch only [[overlap_blind_n]] of the [[fraud_n]] ([[overlap_blind_rate]]). A match is a comparison, "
             "not a decision that the row is fraud."
         )
     if question_id == "flagged":
@@ -273,7 +273,7 @@ def question_draft(question_id, results):
         )
     if question_id == "rules":
         return (
-            "There are seven rules. A transaction is potentially unusual if it matches at least one:\n"
+            "There are five rules. A transaction is potentially unusual if it matches at least one:\n"
             f"1. **Large amount**: the amount is above the {PERCENTILE:.0%} point of its own type, so bigger than 99% "
             "of transactions of that type.\n"
             f"2. **Burst**: the receiving customer account gets {BURST_MIN} or more transactions within the same hour.\n"
@@ -282,10 +282,9 @@ def question_draft(question_id, results):
             f"4. **Account (almost) emptied**: a TRANSFER or CASH_OUT leaves the sender with at most {DRAIN_LEFT_MAX:.1%} "
             "of the balance.\n"
             "5. **Pass-through**: a TRANSFER and a CASH_OUT of exactly the same amount in the same hour.\n"
-            f"6. **Night-time money out**: a TRANSFER or CASH_OUT between 00:00 and {NIGHT_END_HOUR - 1:02d}:59.\n"
-            f"7. **Maximum-size transfer**: a TRANSFER of exactly {MAX_TRANSFER:,}.\n"
-            "Rules 1-3 were fixed before looking at the isFraud label. Rules 4-7 come from comparing fraud and normal "
-            "rows, and every rule is scored on the whole ledger. "
+            "Rules 1-3 were fixed before looking at the isFraud label; they are the baseline. Rules 4-5 come from "
+            "comparing fraud and normal rows on the odd simulated days, and they are the two checks of the fraud "
+            "engine, which is scored on the even days. "
             "The report shows each definition with a real example."
         )
     if question_id == "cleaning":
@@ -300,6 +299,11 @@ def question_draft(question_id, results):
             "The Spark program is the full local analysis. This chat only asks questions and draws the report."
         )
     return "Pick a question below."
+
+
+def _engine_fraud(results):
+    c = engine_scores(results)
+    return (c["tp"] + c["fn"]) if c else 0
 
 
 def values(results):
@@ -325,6 +329,7 @@ def values(results):
         "overlap_blind_n": _n(kpis.get("label_overlap_blind")),
         **{f"engine_{m}": FACTS[f"engine_{m}"][3](results) if engine_scores(results) else "—"
            for m in ("tp", "recall", "precision", "fnr")},
+        "engine_fraud_n": _n(_engine_fraud(results)),
         "overlap_blind_rate": _rate(int(kpis.get("label_overlap_blind") or 0), fraud),
         "drain_n": _n(_rule(results, "account_drain")),
         "senders": _n(kpis.get("origins")),

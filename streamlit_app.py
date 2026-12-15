@@ -1,5 +1,5 @@
 """
-PaySim fraud desk: unusual-activity analysis of the PaySim ledger.
+PaySim fraud desk: unusual-activity analysis of the PaySim ledger (course project, shown on the Project tab).
 
 Local Streamlit app. It is not a Dataiku webapp and it is not a BirBank tool.
 Chat with built-in questions → a short answer → a report (KPIs, charts, table).
@@ -17,18 +17,19 @@ from pathlib import Path
 import altair as alt
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 ROOT = Path(__file__).resolve().parent
 import sys
 sys.path.insert(0, str(ROOT / "lib" / "python"))
 
 from paysim_analyst import __version__  # noqa: E402
-from paysim_analyst.course import DATASET_URL  # noqa: E402
+from paysim_analyst.course import COURSE, DATASET_URL, MEMBERS, TEAM, TERM, UNIVERSITY  # noqa: E402
 from paysim_analyst.llm import status_line  # noqa: E402
 from paysim_analyst.insights import findings as sample_findings, sample_insights  # noqa: E402
 from paysim_analyst.questions import START_CHIPS  # noqa: E402
-from paysim_analyst.rules import ENGINE_ROUTES, DRAIN_LEFT_MAX, DRAIN_TYPES, MAX_TRANSFER, NIGHT_END_HOUR, OUT_TYPES, BURST_MIN, PUBLISHED_ROWS, RULES, RULE_BY_ID, TRANSFER_DAY_MIN, TYPES  # noqa: E402
-from paysim_analyst.metrics import engine_scores  # noqa: E402
+from paysim_analyst.rules import ENGINE_ROUTES, DRAIN_LEFT_MAX, DRAIN_TYPES, OUT_TYPES, BURST_MIN, PUBLISHED_ROWS, RULES, RULE_BY_ID, TRANSFER_DAY_MIN, TYPES  # noqa: E402
+from paysim_analyst.metrics import confusion, engine_scores  # noqa: E402
 from paysim_analyst.turn import run_turn  # noqa: E402
 
 BURGUNDY = "#A84858"
@@ -38,6 +39,7 @@ HOT = BURGUNDY
 INK = TEAL
 SOFT = "#8FB3BF"   # light teal for "all rows" next to burgundy; checked for colour-blind separation
 MUTED = "#6d5c63"
+LOGO = ROOT / "assets" / "ada-logo.png"
 BOT = ROOT / "assets" / "bot.png"
 BRAND_MARK = (
     '<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">'
@@ -70,12 +72,15 @@ EVIDENCE = [
     ("lib/python/paysim_analyst/responder.py", "Responder", "python"),
     ("lib/python/paysim_analyst/turn.py", "Turn", "python"),
     ("lib/python/paysim_analyst/sampling.py", "Sampling", "python"),
+    ("src/mapreduce_analysis.py", "MapReduce", "python"),
+    ("src/mapreduce/mr_flag.py", "MapReduce · flag job", "python"),
     ("run_analysis.sh", "Run Spark", "bash"),
     ("run_desk.sh", "Open desk", "bash"),
 ]
 
 STORE = ROOT / "data" / "chats" / "store.json"
 RESULTS = ROOT / "data" / "output" / "results.json"
+MR_RESULTS = ROOT / "data" / "output" / "mapreduce_results.json"
 
 st.set_page_config(page_title="PaySim · Fraud desk",
                    page_icon=str(BOT) if BOT.exists() else ":material/smart_toy:",
@@ -208,7 +213,10 @@ st.markdown("""
   [data-testid="stBottom"], [data-testid="stBottom"] > div {background: var(--bg) !important;}
   [data-testid="stBottom"]::before {content: ""; position: absolute; left: 0; right: 0; top: -28px; height: 28px;
       background: linear-gradient(to bottom, rgba(246,241,238,0), var(--bg)); pointer-events: none;}
+  .stApp:has([data-testid="stTabs"] button[data-baseweb="tab"]:nth-child(2)[aria-selected="true"]) [data-testid="stBottom"] {
+      display: none !important;}
   [data-testid="stElementContainer"]:has(.msg-marker) {display: none;}
+  [data-testid="stElementContainer"]:has(iframe[height="0"]) {display: none;}
   .msg-time {color: var(--faint); font-size: .68rem; margin-top: 4px; font-variant-numeric: tabular-nums;}
   .usage-card {--u: #16a34a; border: 1px solid var(--line); border-radius: 8px; padding: 10px 11px 8px; font-size: .8rem;
       font-variant-numeric: tabular-nums;}
@@ -283,6 +291,57 @@ st.markdown("""
   .path .step {font-size: .72rem; color: var(--accent-2); background: var(--teal-soft);
       border-radius: 999px; padding: 3px 8px;}
   .path .step b {color: var(--accent); font-weight: 650; margin-right: 4px;}
+  .hero {padding: 10px 0 8px;}
+  .hero .eyebrow {font-size: .72rem; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 600;}
+  .hero h1 {margin: 6px 0 6px; padding: 0; color: var(--ink); font-size: 1.7rem; line-height: 1.25; font-weight: 700;}
+  .hero p {margin: 0; color: var(--muted);}
+  .toc {display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 8px; padding: 10px; background: var(--panel);
+      border: 1px solid var(--line); border-radius: 12px;}
+  .toc a {display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
+      color: var(--ink-2) !important; text-decoration: none !important; font-size: .86rem; background: var(--subtle);}
+  .toc a:hover {background: var(--accent-soft); color: var(--accent) !important;}
+  .toc a b {display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+      background: var(--accent); color: #fff; font-size: .7rem;}
+  .chapter {display: flex; align-items: center; gap: 14px; margin: 46px 0 4px; padding-top: 26px;
+      border-top: 2px solid var(--line-2); scroll-margin-top: 70px;}
+  .chapter .num {display: grid; place-items: center; width: 38px; height: 38px; flex: 0 0 38px; border-radius: 50%;
+      background: var(--accent); color: #fff; font-weight: 700; font-size: 1.05rem;}
+  .chapter h2 {margin: 0 !important; padding: 0 !important; font-size: 1.55rem !important; font-weight: 700 !important;
+      color: var(--ink) !important;}
+  .lead {font-size: 1rem; line-height: 1.6; color: var(--ink-2); margin: 10px 0 14px; max-width: 900px;}
+  .note {font-size: .84rem; color: var(--muted); margin-top: 10px;}
+  .flow {display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 16px 0 4px;}
+  .flow div {background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; position: relative;}
+  .flow b {display: block; color: var(--accent); font-size: .9rem;}
+  .flow span {display: block; font-size: .8rem; color: var(--muted); margin-top: 4px;}
+  .rule-card span b {display: inline; font-size: inherit; margin: 0;}
+  .rule-card small {display: block; font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; opacity: .85;}
+  .rule-card em {display: block; font-style: normal; font-size: .8rem; margin-top: 10px; opacity: .9;
+      border-top: 1px solid rgba(255,255,255,.25); padding-top: 8px;}
+  .verdict {display: flex; flex-direction: column; gap: 2px; padding: 12px 16px; border-radius: 10px; margin: 8px 0 4px;}
+  .verdict b {font-size: 1rem;} .verdict span {font-size: .88rem; color: var(--ink-2);}
+  .verdict.bad {background: var(--bad-soft); border: 1px solid #f5c2c2;} .verdict.bad b {color: var(--bad);}
+  .verdict.ok {background: var(--ok-soft); border: 1px solid #b7e4c7;} .verdict.ok b {color: var(--ok);}
+  .team {display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 12px;}
+  .team div {background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px;}
+  .team b {display: block; color: var(--ink); font-size: .9rem;} .team span {font-size: .8rem; color: var(--muted);}
+  @media (max-width: 760px) {.flow, .team {grid-template-columns: 1fr 1fr;}}
+  .rule-grid {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 8px 0 16px;}
+  .rule-card {border-radius: 12px; padding: 16px; color: #fff; min-height: 150px;}
+  .rule-card b {display: block; font-size: 1rem; margin-bottom: 6px;}
+  .rule-card span {display: block; font-size: .84rem; line-height: 1.4; color: rgba(255,255,255,.92);}
+  .rule-card.rose {background: linear-gradient(160deg, #C45A6A, #8d3a4a);}
+  .rule-card.teal {background: linear-gradient(160deg, #3E7C8E, #244E5C);}
+  .rule-card.navy {background: linear-gradient(160deg, #3E5670, #1E3A4C);}
+  .rule-card.plum {background: linear-gradient(160deg, #6E5A86, #463A5C);}
+  .rule-card.green {background: linear-gradient(160deg, #3F8566, #275A43);}
+  .rule-card.indigo {background: linear-gradient(160deg, #4F5E94, #333F6B);}
+  .rule-card.amber {background: linear-gradient(160deg, #A9843F, #75592A);}
+  .rule-grid.three {grid-template-columns: repeat(3, minmax(0, 1fr));}
+  .rule-card i {display: inline-block; font-style: normal; font-size: .68rem; background: rgba(255,255,255,.18);
+      border-radius: 999px; padding: 2px 8px; margin-bottom: 6px;}
+  @media (max-width: 1100px) {.rule-grid {grid-template-columns: repeat(2, minmax(0, 1fr));}}
+  @media (max-width: 760px) {.rule-grid {grid-template-columns: 1fr;}}
   .rule-box {border: 1px solid var(--line); border-left: 4px solid var(--tone); border-radius: 10px; margin: 12px 0;
       background: var(--panel); overflow: hidden;}
   .rule-top {padding: 12px 16px; background: var(--subtle); border-bottom: 1px solid var(--line);}
@@ -517,7 +576,7 @@ def render_dashboard(results):
         ("Value moved", money(k["amount"]), "synthetic currency", False),
         ("Potentially unusual", f"{rate:.2%}", f"{k['unusual_txns']:,} rows", False),
         ("Fraud engine recall", f"{(engine_scores(results) or {}).get('recall', 0):.1%}",
-         f"precision {(engine_scores(results) or {}).get('precision', 0):.1%}", False),
+         f"precision {(engine_scores(results) or {}).get('precision', 0):.1%} · test days", False),
     ])
     types = type_frame(results)
     total_n, total_a = float(types["count"].sum() or 1), float(types["amount"].sum() or 1)
@@ -575,7 +634,12 @@ def render_dashboard(results):
                                  sort=list(hist["label"])), use_container_width=True)
 
 
+IN_PROJECT = [False]   # True while the Project tab renders: chapters carry the headings, not report heads
+
+
 def report_head(title, pills):
+    if IN_PROJECT[0]:
+        return
     st.markdown(
         '<div class="report-head"><span class="eyebrow">PaySim · Unusual activity</span>'
         f'<h3>{esc(title)}</h3><div class="report-meta">'
@@ -775,7 +839,8 @@ def render_frequent(results):
 
 def render_labels(results):
     k, meta, cleaning = results["kpis"], results["meta"], results.get("cleaning") or {}
-    report_head("Rule hits beside the dataset label", ["Rules 1–3 set blind", "Rules 4–7 from observing fraud"])
+    report_head("Rule hits beside the dataset label", ["Rules 1–3 set blind", "Rules 4–5 from observing fraud",
+                                                       "Scored on the test days"])
     fraud = k["dataset_fraud_rows"] or 0
     overlap = k["label_overlap"] or 0
     share = overlap / fraud if fraud else 0
@@ -784,10 +849,12 @@ def render_labels(results):
         ("Caught by Rules 1–3", f"{k.get('label_overlap_blind', 0):,}",
          f"{(k.get('label_overlap_blind') or 0) / fraud if fraud else 0:.1%}, fixed before looking", False),
         ("Caught by the fraud engine", f"{(engine_scores(results) or {}).get('tp', 0):,}",
-         f"recall {(engine_scores(results) or {}).get('recall', 0):.2%}", False),
+         f"recall {(engine_scores(results) or {}).get('recall', 0):.2%} on the test days", False),
         ("Ledger breaks", f"{k['ledger_breaks']:,}", "origin balance vs amount, data quality", False),
     ])
     render_label_gap(results)
+    if IN_PROJECT[0]:
+        return                                          # the cleaning chapter already shows data quality
     published = "ok" if meta.get("matches_published_rows") else "warn"
     size_detail = (f"{k['transactions']:,} kept rows. Published PaySim size is {PUBLISHED_ROWS:,}."
                    if not meta.get("matches_published_rows") else "Row count matches the published file.")
@@ -817,29 +884,35 @@ def alarms(n):
     return f"{n:,} false alarm" + ("" if n == 1 else "s")
 
 
-ENGINE_USE = {"account_drain": "Yes · check A", "pass_through": "Yes · check B",
-              "night_out": "No · too many false alarms", "max_transfer": "No · too rare"}
+ENGINE_USE = {"account_drain": "Yes · check A", "pass_through": "Yes · check B"}
+BLIND = ["large_amount", "burst", "frequent_transfer"]
 
 
 def render_label_gap(results):
     """Chapter 5: why simple rules were not enough, what fraud looks like, the engine, its final metrics."""
     k = results["kpis"]
     fraud, n = k["dataset_fraud_rows"] or 0, k["transactions"] or 1
-    blind, blind_n = k.get("label_overlap_blind") or 0, k.get("unusual_blind") or 1
+    base = confusion(results, BLIND, "test")            # the baseline, on the same test days as the engine
+    if not base or not (base["tp"] + base["fn"]):
+        base = confusion(results, BLIND) or {"tp": 0, "fn": 0, "fp": 0, "precision": 0, "recall": 0}
 
     section("Step 1 · Size and repetition are not enough",
-            "Rules 1–3 were set before looking at isFraud. They flag unusual activity, but not this fraud.")
+            "Rules 1–3 were set before looking at isFraud. They are the baseline: they flag unusual activity, "
+            "but not this fraud.")
     st.markdown(
         '<ul class="findings">'
-        f'<li>Rules 1–3 flag {blind_n:,} transactions but catch only <b>{blind:,} of {fraud:,}</b> labeled frauds '
-        f'({blind / fraud if fraud else 0:.0%}); only {blind / blind_n:.2%} of their flags are fraud. PaySim fraud is '
-        'not unusually large or repeated, so we looked at what it does look like.</li></ul>', unsafe_allow_html=True)
+        f'<li>On the test days, Rules 1–3 flag {base["tp"] + base["fp"]:,} transactions but catch only '
+        f'<b>{base["tp"]:,} of {base["tp"] + base["fn"]:,}</b> labeled frauds (recall {base["recall"]:.0%}); only '
+        f'{base["precision"]:.2%} of their flags are fraud. PaySim fraud is not unusually large or repeated, so we '
+        'looked at what it does look like.</li></ul>', unsafe_allow_html=True)
 
     obs = results.get("observations") or {}
     if obs.get("rules"):
+        where = "of the training days (odd days)" if obs.get("split") == "train" else "of the whole ledger"
         section("Step 2 · What fraud looks like",
                 f"We compared the {obs.get('fraud_rows', 0):,} fraud rows with the {obs.get('normal_rows', 0):,} "
-                "normal rows. Strong, clean differences became the engine's checks.")
+                f"normal rows {where}. Strong, clean differences became the engine's checks. The test days (even "
+                "days) were not looked at.")
         body = ""
         for o in obs["rules"]:
             rule = RULE_BY_ID.get(o["id"], {})
@@ -853,16 +926,17 @@ def render_label_gap(results):
         st.markdown('<table class="qc obs"><tr><th>Observation</th><th style="text-align:right">of fraud rows</th>'
                     '<th style="text-align:right">of normal rows</th><th style="text-align:right">ratio</th>'
                     '<th>In the engine?</th></tr>' + body + "</table>", unsafe_allow_html=True)
-        st.caption("Night-time and 10-million transfers do point to fraud, but they would add thousands of false "
-                   "alarms (night) or catch almost nothing new (10M), so the engine leaves them out.")
 
     eng = results.get("fraud_engine") or {}
-    routes = eng.get("routes") or {}
     c = engine_scores(results)
     if not c:
+        st.caption("This results file was made before the train/test split. Run ./run_analysis.sh again to score "
+                   "the engine on the test days.")
         return
+    routes = (eng.get("by_split") or {}).get("test") or {}
     section("Step 3 · The fraud engine",
-            "Every transaction goes through the same steps, top to bottom, and leaves at the first step that decides.")
+            "Every transaction goes through the same steps, top to bottom, and leaves at the first step that decides. "
+            "Counts are for the test days.")
     flow = ""
     for i, route in enumerate(ENGINE_ROUTES):
         r = routes.get(route["id"]) or {"rows": 0, "fraud": 0}
@@ -882,8 +956,9 @@ def render_label_gap(results):
                 '    "cleared_checks"\n)\n'
                 'fraud_alert = route.startswith("alert")', language="python")
 
-    section("Step 4 · Final metrics",
-            f"One decision per transaction (alert or clear) for all {c['n']:,} transactions, compared with isFraud.")
+    section("Step 4 · Final metrics, on the test days",
+            f"One decision per transaction (alert or clear) for the {c['n']:,} transactions of the even days, which "
+            "were not used to choose the checks, compared with isFraud.")
     left, right = st.columns([1, 1.3], gap="large")
     with left:
         st.markdown(
@@ -904,6 +979,20 @@ def render_label_gap(results):
             ("FPR", f"{c['fpr']:.3%}", alarms(c["fp"]), False),
             ("Accuracy", f"{c['accuracy']:.2%}", "misleading with rare fraud", False),
         ])
+    train, every = engine_scores(results, "train"), engine_scores(results, None)
+    if train and every:
+        st.markdown(
+            '<table class="qc"><tr><th>Days</th><th style="text-align:right">Transactions</th>'
+            '<th style="text-align:right">Precision</th><th style="text-align:right">Recall</th>'
+            '<th style="text-align:right">F1</th></tr>'
+            + "".join(f'<tr><td>{label}</td><td class="num">{m["n"]:,}</td><td class="num">{m["precision"]:.1%}</td>'
+                      f'<td class="num">{m["recall"]:.2%}</td><td class="num">{m["f1"]:.3f}</td></tr>'
+                      for label, m in (("<b>Test · even days (the score)</b>", c),
+                                       ("Training · odd days (rules chosen here)", train),
+                                       ("All days", every)))
+            + "</table>", unsafe_allow_html=True)
+        st.caption("If the test score were much lower than the training score, the checks would be fitted to the "
+                   "days they were chosen on. Similar scores mean they carry over to days they never saw.")
     with st.expander("What each measure means", icon=":material/help:"):
         st.markdown(
             '<ul class="findings">'
@@ -917,13 +1006,17 @@ def render_label_gap(results):
             'clearing everything would already score above 99.8%.</li></ul>', unsafe_allow_html=True)
     st.markdown(
         '<ul class="findings">'
-        f'<li><b>About {c["precision"] * 10:.0f} in 10 alerts are real fraud</b> and only {c["fn"]:,} of {fraud:,} '
-        f'frauds slip through (FNR {c["fnr"]:.2%}). Missed fraud is what a bank fears most, so the engine is '
+        f'<li><b>About {c["precision"] * 10:.0f} in 10 alerts are real fraud</b> and only {c["fn"]:,} of '
+        f'{c["tp"] + c["fn"]:,} test-day frauds slip through (FNR {c["fnr"]:.2%}). Missed fraud is what a bank fears most, so the engine is '
         'tuned for recall and accepts some false alarms.</li></ul>', unsafe_allow_html=True)
 
     section("Step 5 · Can these scores be trusted?", "These are the checks we ran.")
     st.markdown(
         '<ul class="findings">'
+        '<li><b>Scored on unseen days.</b> The checks were chosen by looking at fraud on the odd simulated days. '
+        'The scores above come only from the even days. We alternate days rather than take the first half, '
+        'because PaySim\'s normal traffic almost stops after day 17 while fraud continues, which would leave a '
+        'test set that is mostly fraud.</li>'
         '<li><b>No label leak.</b> The engine only uses what a bank knows when the payment happens: type, amount, '
         'the sender\'s balance before, and other payments in the same hour. It never reads isFraud or PaySim\'s '
         'isFlaggedFraud.</li>'
@@ -939,14 +1032,25 @@ def render_label_gap(results):
     p99 = (results.get("thresholds") or {}).get("p99_by_type") or {}
     missed, wrong = eng.get("missed") or [], eng.get("false_alarms") or []
     if missed or wrong:
-        section("Where the engine is wrong", "Real transactions from the Spark output.")
+        section("Where the engine is wrong", "Real transactions from the test days of the Spark output.")
         t1, t2 = st.tabs([f"Missed fraud ({c['fn']:,})", f"False alarms (sample of {len(wrong)})"])
         with t1:
             if missed:
-                rule_table(missed, p99, "eng_missed", height=300)
+                rule_table(missed, p99, f"eng_missed_{IN_PROJECT[0]}", height=300)
         with t2:
             if wrong:
-                rule_table(wrong, p99, "eng_fp", height=300)
+                rule_table(wrong, p99, f"eng_fp_{IN_PROJECT[0]}", height=300)
+
+
+def observed_conclusion(results):
+    c = engine_scores(results)
+    if not c:
+        return ""
+    return (f'<li><b>A two-check fraud engine catches almost all labeled fraud</b>: every transaction passes a type '
+            f'check, then "account almost emptied", then "pass-through". Final result on the test days, which were '
+            f'not used to choose the checks: precision {c["precision"]:.1%}, '
+            f'recall {c["recall"]:.2%}, F1 {c["f1"]:.3f}, FNR {c["fnr"]:.2%}. It follows how PaySim scripts fraud, so '
+            'real bank data would score lower.</li>')
 
 
 def _sample(results, rule=None):
@@ -959,8 +1063,7 @@ def _sample(results, rule=None):
 RULE_SHORT = {rule["id"]: f"Rule {i}" for i, rule in enumerate(RULES, 1)}
 RULE_HELP = {"large_amount": "Large amount", "burst": "Burst into one account in one hour",
              "frequent_transfer": "5+ transfers into one account in a day", "account_drain": "Sender's whole balance moved out",
-             "pass_through": "Same amount transferred and cashed out in the same hour",
-             "night_out": "TRANSFER or CASH_OUT at night", "max_transfer": "TRANSFER of exactly 10,000,000"}
+             "pass_through": "Same amount transferred and cashed out in the same hour"}
 
 
 def why_flagged(row, p99):
@@ -974,8 +1077,6 @@ def why_flagged(row, p99):
         "account_drain": lambda: (f"Rule 4: sender had {row['oldbalanceOrg']:,.0f} and kept "
                                   f"{max(row['oldbalanceOrg'] - row['amount'], 0):,.0f}"),
         "pass_through": lambda: f"Rule 5: a {other} of the same amount happened in the same hour",
-        "night_out": lambda: f"Rule 6: money out at {int(row['hour']):02d}:00",
-        "max_transfer": lambda: f"Rule 7: exactly {MAX_TRANSFER:,}",
     }
     out = [reasons[r]() for r in RULE_SHORT if r in row["rules"]]
     if not out:
@@ -1005,6 +1106,55 @@ def rule_table(rows, p99, key, height=360):
                    for rid, name in RULE_SHORT.items()})
     st.dataframe(frame[["when", "type", "amount", *RULE_SHORT.values(), "isFraud", "why", "nameDest"]],
                  hide_index=True, use_container_width=True, height=height, key=key, column_config=config)
+
+
+def render_rule_breakdown(results, key):
+    """Which rule (or rule combination) flagged which transactions, with the isFraud label next to it."""
+    p99 = ((results or {}).get("thresholds") or {}).get("p99_by_type") or {}
+    mix = (results or {}).get("rule_mix") or []
+    if mix:
+        section("Which rules flagged how many transactions",
+                "Every combination of rules that occurs, counted by Spark over all rows. ✓ = the rule fired.")
+        combos = {}
+        for m in mix:                                    # merge training and test days
+            combo = tuple(bool(m.get(r)) for r in RULE_SHORT)
+            row = combos.setdefault(combo, {"rows": 0, "fraud": 0})
+            row["rows"] += m["rows"]
+            row["fraud"] += m["fraud"]
+        items = sorted(combos.items(), key=lambda kv: (not any(kv[0]), -kv[1]["rows"]))
+        tick = lambda v: '<td class="tick">✓</td>' if v else '<td class="tick off">·</td>'  # noqa: E731
+        body = ""
+        for combo, m in items:
+            names = [name for on, name in zip(combo, RULE_SHORT.values()) if on]
+            label = "No rule" if not names else names[0] + " only" if len(names) == 1 else " + ".join(names)
+            cls = ' class="none"' if not names else ""
+            body += (f'<tr{cls}><td><b>{label}</b></td>{"".join(tick(v) for v in combo)}'
+                     f'<td class="num">{m["rows"]:,}</td><td class="num">{m["fraud"]:,}</td>'
+                     f'<td class="num">{m["fraud"] / m["rows"] if m["rows"] else 0:.2%}</td></tr>')
+        heads = "".join(f"<th>{name.replace('Rule ', 'R')}</th>" for name in RULE_SHORT.values())
+        st.markdown('<div class="scroll-x mix-wrap"><table class="qc mix"><tr><th style="text-align:left">Flagged by</th>'
+                    + heads + '<th style="text-align:right">Transactions</th><th style="text-align:right">of them '
+                    'isFraud</th><th style="text-align:right">isFraud rate</th></tr>' + body + "</table></div>",
+                    unsafe_allow_html=True)
+        st.caption("The last row is everything no rule flagged. Each transaction appears in exactly one row.")
+    rows = (results or {}).get("flagged") or []
+    if not rows:
+        return
+    section("Flagged transactions, rule by rule",
+            "Real rows from the Spark output. The Why column shows the numbers that made each rule fire.")
+    c1, c2 = st.columns([3, 1], gap="large")
+    with c1:
+        pick = st.radio("Show", ["All", *RULE_SHORT.values()], horizontal=True, key=f"mixpick_{key}")
+    with c2:
+        only = st.toggle("Only rows marked isFraud", key=f"mixfraud_{key}")
+    rid = {v: k for k, v in RULE_SHORT.items()}.get(pick)
+    rows = [r for r in rows if (not rid or rid in r["rules"]) and (not only or r["datasetFraudLabel"])]
+    if not rows:
+        st.caption("No sample rows match.")
+        return
+    st.caption(f"{len(rows):,} rows shown (a sample: the largest amounts, the biggest bursts and repeats, "
+               "emptied accounts, pass-throughs, and flagged rows that carry the isFraud label).")
+    rule_table(rows, p99, f"mixtable_{key}")
 
 
 def render_flagged(results, key):
@@ -1094,6 +1244,63 @@ def render_cleaning(results):
         f'<li class="warn"><b>{breaks:,}</b> kept rows have a sender balance that does not add up '
         '(old balance − amount ≠ new balance). This is a known PaySim quirk, so these rows are kept and '
         'reported as a data-quality note, not removed.</li></ul>', unsafe_allow_html=True)
+    render_spark_vs_mapreduce(results)
+
+
+def load_mapreduce():
+    if not MR_RESULTS.exists():
+        return None
+    try:
+        data = json.loads(MR_RESULTS.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    return None if data.get("partial") else data
+
+
+def render_spark_vs_mapreduce(results):
+    """The same pipeline as classic MapReduce jobs, measured on the same file, and why we kept Spark."""
+    mr = load_mapreduce()
+    if not mr:
+        return
+    meta, check = results.get("meta") or {}, mr.get("check") or {}
+    spark_sec, mr_sec = float(meta.get("runtime_sec") or 0), float(mr.get("total_seconds") or 0)
+    section("Why Spark and not MapReduce",
+            "We wrote the same pipeline as classic MapReduce jobs and ran both on the full file on this computer.")
+    kpi_cards([
+        ("Spark", f"{spark_sec:,.0f} s", "1 job, every report included", True),
+        ("MapReduce", f"{mr_sec:,.0f} s", f"{len(mr['jobs'])} chained jobs, rules and scores only", False),
+        ("Job output written", f"{mr['written_bytes'] / 1e9:,.1f} GB",
+         "MapReduce, the full table after every job", False),
+        ("Same results", "Yes" if check.get("all") else "No",
+         "every count checked against Spark" if check.get("all") else "see the check below", False),
+    ])
+    body = "".join(
+        f'<tr><td><b>{i}</b></td><td><b>{esc(j["name"])}</b><br><span class="muted">{esc(j["what"])}</span></td>'
+        f'<td class="num">{j["seconds"]:,.0f} s</td><td class="num">{j["read_bytes"] / 1e6:,.0f} MB</td>'
+        f'<td class="num">{j["written_bytes"] / 1e6:,.0f} MB</td></tr>' for i, j in enumerate(mr["jobs"], 1))
+    st.markdown('<table class="qc"><tr><th></th><th>MapReduce job</th><th style="text-align:right">Time</th>'
+                '<th style="text-align:right">Read</th><th style="text-align:right">Written</th></tr>'
+                + body + "</table>", unsafe_allow_html=True)
+    st.markdown(
+        '<ul class="findings">'
+        '<li><b>One program instead of a chain.</b> MapReduce can only group data one way per job, so Rules 2, 3 '
+        'and 5 each need their own job, and every job reads, parses and rewrites all rows on disk. Spark plans the '
+        'whole pipeline at once: it shuffles only what each grouping needs, keeps the cleaned table cached, and '
+        'never writes the full table out between steps.</li>'
+        '<li><b>Same answers.</b> Both give the same cleaned rows, the same Rule 1 limits, the same count for '
+        'every rule combination and the same fraud-engine scores, so the choice is about speed and effort, not '
+        'about results.</li>'
+        '<li><b>Less plumbing.</b> Each MapReduce job passes rows as text and parses them again; in '
+        'Spark the same steps are a few DataFrame lines with a declared schema.</li>'
+        '<li class="warn"><b>A fair caveat.</b> Our MapReduce jobs run in Python with mrjob\'s local runner '
+        '(Hadoop\'s model on one machine), while Spark runs on the JVM, so part of the time gap is the language. '
+        'The structural difference, six disk-bound jobs against one in-memory plan, holds on a cluster too.</li>'
+        '</ul>', unsafe_allow_html=True)
+    if check.get("available") and not check.get("all"):
+        st.caption("Check against Spark: " + ", ".join(f"{k} {'ok' if check.get(k) else 'differs'}"
+                                                      for k in ("cleaning", "p99", "rule_mix", "engine")))
+    st.caption(f"MapReduce run {mr.get('generated_at', '')} · {mr.get('runner', '')} · {mr.get('cores', '–')} cores. "
+               "Run it with ./run_mapreduce.sh.")
 
 
 def _rule_example(results, rule_id):
@@ -1110,7 +1317,7 @@ def _rule_example(results, rule_id):
         r = max(rows, key=lambda x: x.get("nInHour") or 0)
         return (f"Example: account <b>{esc(r['nameDest'])}</b> received <b>{r['nInHour']}</b> transactions on day "
                 f"{r['day']} between {r['hour']:02d}:00 and {r['hour']:02d}:59. All of them are flagged.")
-    if rule_id in ("pass_through", "night_out", "max_transfer"):
+    if rule_id == "pass_through":
         r = rows[0]
         return f"Example: {esc(why_flagged(r, {}).split(' · ')[-1])} — a {r['type']} of <b>{r['amount']:,.2f}</b> on day {r['day']}."
     if rule_id == "account_drain":
@@ -1123,15 +1330,16 @@ def _rule_example(results, rule_id):
 
 
 def render_rules(results):
-    report_head("The seven rules", ["Rules 1–3 set before looking at isFraud", "Rules 4–7 from observing fraud"])
+    report_head("The five rules", ["Rules 1–3 set before looking at isFraud", "Rules 4–5 from observing fraud"])
     st.markdown(
         '<ul class="findings"><li>Each rule asks one yes/no question about a transaction. A transaction is '
-        '<b>potentially unusual</b> if at least one rule says yes. Rules 1–3 were set without the isFraud column. '
-        'Rules 4–7 come from comparing fraud and normal rows.</li></ul>',
+        '<b>potentially unusual</b> if at least one rule says yes. Rules 1–3 were set without the isFraud column '
+        'and are the baseline. Rules 4–5 come from comparing fraud and normal rows on the odd simulated days; they '
+        'are the two checks of the fraud engine, which is scored on the even days.</li></ul>',
         unsafe_allow_html=True)
     live = {row["id"]: row for row in (results or {}).get("rules") or []}
     tones = {"large_amount": "#A84858", "burst": "#306070", "frequent_transfer": "#1E3A4C", "account_drain": "#5C4A78",
-             "pass_through": "#2F6B4F", "night_out": "#3B4A7A", "max_transfer": "#8A6A2E"}
+             "pass_through": "#2F6B4F"}
     for rule in RULES:
         hit = live.get(rule["id"]) or {}
         who = "receiving accounts" if rule["id"] in ("burst", "frequent_transfer") else "senders"
@@ -1150,7 +1358,8 @@ def render_rules(results):
             + "</div>", unsafe_allow_html=True)
     p99 = ((results or {}).get("thresholds") or {}).get("p99_by_type") or {}
     if p99:
-        section("Rule 1: the 99th-percentile line for each type", "A transaction above its type's line is a large amount")
+        section("Rule 1: the 99th-percentile line for each type",
+                "A transaction above its type's line is a large amount. The lines are measured on the training days.")
         st.markdown('<table class="qc"><tr><th>Type</th><th style="text-align:right">99th percentile of amount</th></tr>'
                     + "".join(f'<tr><td><b>{esc(t)}</b></td><td class="num">{v:,.2f}</td></tr>'
                               for t, v in p99.items()) + "</table>", unsafe_allow_html=True)
@@ -1195,7 +1404,7 @@ def render_drawn_sample(rows, key, results=None):
         st.caption("No rows were drawn.")
         return
     marked = int(frame["isFraud"].sum())
-    for col in ("rule_large", "rule_burst", "rule_frequent", "rule_drain", "rule_pass", "rule_night", "rule_max", "isFraud"):
+    for col in ("rule_large", "rule_burst", "rule_frequent", "rule_drain", "rule_pass", "isFraud"):
         if col in frame:
             frame[col] = frame[col].astype(bool)
     st.caption(f"{len(frame):,} rows. {marked:,} are marked isFraud in the file. "
@@ -1207,8 +1416,6 @@ def render_drawn_sample(rows, key, results=None):
                                 "rule_frequent": st.column_config.CheckboxColumn("Rule 3", help="5+ transfers into one account in a day"),
                                 "rule_drain": st.column_config.CheckboxColumn("Rule 4", help="Sender's whole balance moved out"),
                                 "rule_pass": st.column_config.CheckboxColumn("Rule 5", help="Same amount transferred and cashed out in the hour"),
-                                "rule_night": st.column_config.CheckboxColumn("Rule 6", help="TRANSFER or CASH_OUT at night"),
-                                "rule_max": st.column_config.CheckboxColumn("Rule 7", help="TRANSFER of exactly 10,000,000"),
                                 "engine": st.column_config.TextColumn("Engine", help="Fraud engine decision: alert or clear"),
                                 "isFraud": st.column_config.CheckboxColumn("isFraud", help="The dataset's own label"),
                                 "step": st.column_config.NumberColumn(format="%d")})
@@ -1376,6 +1583,232 @@ def handle(text):
     save()
 
 
+CHAPTERS = [("about", "The project"), ("data", "Data & PySpark cleaning"), ("rules", "The rules"),
+            ("findings", "What we found"), ("label", "The fraud engine"), ("conclusion", "Conclusions"),
+            ("team", "Team")]
+
+
+def chapter(n, key, title, lead=""):
+    st.markdown(
+        f'<div class="chapter" id="ch-{key}"><span class="num">{n}</span><h2>{esc(title)}</h2></div>'
+        + (f'<p class="lead">{lead}</p>' if lead else ""), unsafe_allow_html=True)
+
+
+def verdict(flagged, why):
+    cls, word = ("bad", "Flagged · potentially unusual") if flagged else ("ok", "Not flagged")
+    st.markdown(f'<div class="verdict {cls}"><b>{word}</b><span>{why}</span></div>', unsafe_allow_html=True)
+
+
+def rule_explainer(results):
+    """Simple cards, then an interactive checker for each rule."""
+    p99 = ((results or {}).get("thresholds") or {}).get("p99_by_type") or {}
+    live = {row["id"]: row for row in (results or {}).get("rules") or []}
+    simple = {
+        "large_amount": ("Too big for its type",
+                         "Every type of transaction has its own normal range. We take the top 1% of each type as "
+                         "<b>unusually large</b>. Example: a PAYMENT above "
+                         f"{float(p99.get('PAYMENT', 0)):,.0f} is flagged, but a TRANSFER only above "
+                         f"{float(p99.get('TRANSFER', 0)):,.0f}."),
+        "burst": ("Many payments into one account within one hour",
+                  f"If one customer account receives <b>{BURST_MIN} or more</b> transactions in the same hour, all of "
+                  "them are flagged. Think of money suddenly pouring into one account."),
+        "frequent_transfer": ("Many transfers into one account in one day",
+                              f"If one customer account receives <b>{TRANSFER_DAY_MIN} or more TRANSFERs</b> on the "
+                              "same day, all of those transfers are flagged. Think of funds being gathered in one "
+                              "place."),
+        "account_drain": ("The sender's account is (almost) emptied",
+                          f"If a TRANSFER or CASH_OUT leaves the sender with <b>{DRAIN_LEFT_MAX:.1%} or less</b> of "
+                          "the balance, it is flagged. Think of someone who took over an account and cleared it out."),
+        "pass_through": ("Money passes straight through",
+                         "If, in the same hour, the <b>same amount</b> is sent by TRANSFER and taken out by "
+                         "CASH_OUT, both are flagged. Think of stolen money moved to a mule and withdrawn at once."),
+    }
+    tones = {"large_amount": "rose", "burst": "teal", "frequent_transfer": "navy", "account_drain": "plum",
+             "pass_through": "green"}
+
+    def cards(group):
+        out = ""
+        for i, rule in enumerate(RULES, 1):
+            if bool(rule.get("observed")) != group:
+                continue
+            head, body = simple[rule["id"]]
+            hit = live.get(rule["id"]) or {}
+            out += (f'<div class="rule-card {tones[rule["id"]]}"><small>Rule {i}</small><b>{esc(head)}</b>'
+                    f'<span>{body}</span><em>{hit.get("transactions", 0):,} transactions flagged</em></div>')
+        return out
+    section("Rules 1–3 · set before looking at the fraud label",
+            "Common-sense checks for unusual size and repetition. They mark unusual activity for review.")
+    st.markdown(f'<div class="rule-grid three">{cards(False)}</div>', unsafe_allow_html=True)
+    section("Rules 4–5 · found by observing fraud",
+            "We compared fraud and normal rows and turned each clear difference into a rule. Rules 4 and 5 are the "
+            "two checks of the fraud engine (chapter 5). They were chosen on the odd simulated days only.")
+    st.markdown(f'<div class="rule-grid">{cards(True)}</div>', unsafe_allow_html=True)
+    st.markdown('<p class="lead">A transaction is <b>potentially unusual</b> when at least one rule flags it. '
+                'Try each rule yourself:</p>', unsafe_allow_html=True)
+
+    t1, t2, t3, t4, t5 = st.tabs(["Rule 1 · Large", "Rule 2 · Burst", "Rule 3 · Transfers",
+                                  "Rule 4 · Emptied", "Rule 5 · Pass-through"])
+    with t1:
+        c1, c2 = st.columns(2, gap="large")
+        with c1:
+            kind = st.selectbox("Transaction type", TYPES, index=TYPES.index("PAYMENT"), key="try_type")
+        with c2:
+            amount = st.number_input("Amount", min_value=0.0, value=75_000.0, step=5_000.0, key="try_amount")
+        line = float(p99.get(kind, 0))
+        verdict(amount > line, f"The line for {kind} is {line:,.2f} (its 99th percentile). "
+                               f"{amount:,.2f} is {'above' if amount > line else 'not above'} it.")
+    with t2:
+        c1, c2 = st.columns(2, gap="large")
+        with c1:
+            n = st.slider("Transactions one account receives in the same hour", 1, 10, 3, key="try_burst")
+        with c2:
+            merchant = st.toggle("The receiver is a merchant (id starts with M)", key="try_merchant")
+        if merchant:
+            verdict(False, "Merchants are skipped: a busy shop receiving many payments is normal.")
+        else:
+            verdict(n >= BURST_MIN, f"{n} in one hour; the rule needs {BURST_MIN} or more.")
+    with t3:
+        c1, c2 = st.columns(2, gap="large")
+        with c1:
+            n = st.slider("TRANSFERs one account receives on the same day", 1, 12, 5, key="try_freq")
+        with c2:
+            kind3 = st.selectbox("Type of this transaction", TYPES, index=TYPES.index("TRANSFER"), key="try_type3")
+        if kind3 != "TRANSFER":
+            verdict(False, "Rule 3 only looks at TRANSFER transactions.")
+        else:
+            verdict(n >= TRANSFER_DAY_MIN, f"{n} transfers that day; the rule needs {TRANSFER_DAY_MIN} or more.")
+    with t4:
+        c1, c2, c3 = st.columns(3, gap="large")
+        with c1:
+            kind4 = st.selectbox("Transaction type", TYPES, index=TYPES.index("TRANSFER"), key="try_type4")
+        with c2:
+            bal = st.number_input("Sender's balance before", min_value=0.0, value=250_000.0, step=10_000.0,
+                                  key="try_bal")
+        with c3:
+            amt4 = st.number_input("Amount sent", min_value=0.0, value=250_000.0, step=10_000.0, key="try_amt4")
+        if kind4 not in DRAIN_TYPES:
+            verdict(False, "Rule 4 only looks at TRANSFER and CASH_OUT.")
+        elif bal <= 0:
+            verdict(False, "The sender had nothing; there is no balance to empty.")
+        else:
+            left = bal - amt4
+            drained = -0.01 <= left <= DRAIN_LEFT_MAX * bal
+            verdict(drained, f"The sender had {bal:,.2f} and sent {amt4:,.2f}. "
+                             + (f"{max(left, 0):,.2f} is left, at most {DRAIN_LEFT_MAX:.1%} of the balance "
+                                f"({DRAIN_LEFT_MAX * bal:,.2f})." if drained
+                                else f"{left:,.2f} is left, more than {DRAIN_LEFT_MAX:.1%} of the balance." if left > 0
+                                else "That is more than the balance."))
+    with t5:
+        c1, c2 = st.columns(2, gap="large")
+        with c1:
+            kind5 = st.selectbox("Transaction type", TYPES, index=TYPES.index("TRANSFER"), key="try_type5")
+        with c2:
+            twin = st.toggle("In the same hour there is a TRANSFER and a CASH_OUT of this exact amount",
+                             value=True, key="try_twin")
+        if kind5 not in OUT_TYPES:
+            verdict(False, "Rule 5 only looks at TRANSFER and CASH_OUT.")
+        else:
+            verdict(twin, "The same amount went in and straight out within the hour." if twin
+                    else "No matching second leg in this hour.")
+
+    render_rule_breakdown(results, "project")
+    with st.expander("Exact definitions, code and more examples", icon=":material/menu_book:"):
+        render_rules(results)
+
+
+def render_project(results):
+    left, right = st.columns([1, 2.4], gap="large")
+    with left:
+        if LOGO.exists():
+            st.image(str(LOGO), use_container_width=True)
+    with right:
+        st.markdown(
+            f'<div class="hero"><div><span class="eyebrow">{esc(COURSE)} · {esc(TERM)} · {esc(TEAM)}</span>'
+            '<h1>Finding unusual transactions in 6.3 million payments with Apache Spark</h1>'
+            f'<p>{esc(UNIVERSITY)} · Big Data Analytics course project</p></div></div>', unsafe_allow_html=True)
+    st.markdown('<nav class="toc">' + "".join(
+        f'<a href="#ch-{key}"><b>{i}</b>{esc(title)}</a>' for i, (key, title) in enumerate(CHAPTERS, 1))
+        + "</nav>", unsafe_allow_html=True)
+    if not results:
+        render_waiting()
+        return
+    IN_PROJECT[0] = True
+    try:
+        k, meta, c = results["kpis"], results["meta"], results.get("cleaning") or {}
+
+        chapter(1, "about", "The project",
+                "Banks process millions of transactions a day; a few of them are unusual: very large, or "
+                "repeated too often. Checking them by hand is impossible at this scale. We used <b>Apache Spark</b> "
+                "to process a full payments dataset and flag potentially unusual transactions with simple, "
+                "explainable rules, then compared them with the dataset's own fraud label.")
+        kpi_cards([
+            ("Dataset", "PaySim", "synthetic mobile money", True),
+            ("Transactions", f"{k['transactions']:,}", f"{len(results.get('daily') or [])} simulated days", False),
+            ("File size", f"{(meta.get('file_bytes') or 0) / 1e6:,.0f} MB", "one CSV", False),
+            ("Spark job", f"{meta.get('runtime_sec', 0)} s", f"{meta.get('partitions') or '–'} partitions, local", False),
+        ])
+        st.markdown(
+            '<div class="flow">'
+            '<div><b>1 · Read</b><span>CSV into Spark with a fixed schema</span></div>'
+            '<div><b>2 · Clean</b><span>drop bad and duplicate rows</span></div>'
+            '<div><b>3 · Flag</b><span>apply the five rules to every row</span></div>'
+            '<div><b>4 · Analyse</b><span>totals, types, hours, fraud label</span></div>'
+            '<div><b>5 · Explore</b><span>this report and the chat agent</span></div></div>',
+            unsafe_allow_html=True)
+        st.markdown(f'<p class="note">Dataset: <a href="{DATASET_URL}">PaySim on Kaggle</a>. It is synthetic, '
+                    'so no real customer data was used. The Agent tab answers questions about the same results.</p>',
+                    unsafe_allow_html=True)
+
+        chapter(2, "data", "Data & PySpark cleaning",
+                f"Spark read <b>{c.get('raw', 0):,}</b> rows and checked each one. Only "
+                f"<b>{c.get('raw', 0) - c.get('kept', 0):,}</b> were removed, so the analysis uses "
+                f"<b>{c.get('kept', 0):,}</b> transactions.")
+        render_cleaning(results)
+
+        chapter(3, "rules", "The rules",
+                "Each rule asks one simple yes/no question about a transaction.")
+        rule_explainer(results)
+
+        chapter(4, "findings", "What we found",
+                f"<b>{k['unusual_txns']:,}</b> transactions ({k['unusual_txns'] / k['transactions']:.2%}) are "
+                "potentially unusual. The charts show where they are: by type, by hour and by amount. "
+                "Hover over any bar for the exact number.")
+        render_dashboard(results)
+
+        chapter(5, "label", "The fraud engine",
+                "PaySim marks some transactions as <b>isFraud</b>. We show why simple rules were not enough, what "
+                "fraud looks like, the fraud engine built from that, and its final metrics against the label.")
+        render_labels(results)
+
+        chapter(6, "conclusion", "Conclusions")
+        rules = {row["id"]: row for row in results.get("rules") or []}
+        by_type = {row["type"]: row for row in results.get("by_type") or []}
+        st.markdown(
+            '<ul class="findings">'
+            f'<li><b>Spark handles the full file on one laptop</b>: {k["transactions"]:,} rows read, cleaned, '
+            f'flagged and summarised in {meta.get("runtime_sec", 0)} seconds.</li>'
+            f'<li><b>The data was already clean</b>: only {c.get("raw", 0) - c.get("kept", 0):,} rows had to be removed '
+            '(zero or negative amounts).</li>'
+            f'<li><b>Size and repetition rules catch about a fifth of the labeled fraud</b>: Rules 1–3 catch '
+            f'{k.get("label_overlap_blind", 0):,} of {k["dataset_fraud_rows"]:,} isFraud rows '
+            f'({(k.get("label_overlap_blind") or 0) / k["dataset_fraud_rows"]:.0%}), almost all through Rule 1 on large '
+            f'CASH_OUTs. Only {by_type.get("TRANSFER", {}).get("overlap_blind", 0):,} of '
+            f'{by_type.get("TRANSFER", {}).get("fraud", 0):,} fraudulent TRANSFERs are caught.</li>'
+            '<li><b>Frequency had to be measured on receivers</b>: almost every sender appears only once in PaySim, '
+            'so "the same sender, many times" never happens. Money arriving repeatedly in one account does.</li>'
+            + observed_conclusion(results) +
+            '<li class="warn"><b>Potentially unusual is not fraud.</b> The rules produce a list to review, '
+            'not a decision.</li></ul>', unsafe_allow_html=True)
+
+        chapter(7, "team", "Team")
+        st.markdown('<div class="team">' + "".join(
+            f'<div><b>{esc(m["name"])}</b><span>{esc(m["id"])}</span></div>' for m in MEMBERS)
+            + f'</div><p class="note">{esc(TEAM)} · {esc(COURSE)} · {esc(TERM)} · {esc(UNIVERSITY)}</p>',
+            unsafe_allow_html=True)
+    finally:
+        IN_PROJECT[0] = False
+
+
 results = load_results()
 meta = (results or {}).get("meta") or {}
 kpis = (results or {}).get("kpis") or {}
@@ -1435,6 +1868,7 @@ def _try_login():
         return
     if check_password(ss.get("login_user", ""), ss.get("login_pw", "")):
         ss.auth_user = ss.get("login_user", "").strip().lower()
+        ss.just_signed_in = True
         ss.last_seen = time.time()
         ss.login_attempts = 0
         ss.login_error = ""
@@ -1461,7 +1895,7 @@ def login_mark():
 
 
 def login_page():
-    """Sign-in screen with the bot mark."""
+    """Sign-in screen. The bot mark is shown here; the course details stay on the Project tab."""
     st.markdown("""<style>
       [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"],
       [data-testid="stExpandSidebarButton"] {display: none !important;}
@@ -1504,6 +1938,32 @@ if not ss.get("auth_user"):
         st.toast("Session expired, please sign in again.")
     login_page()
 ss.last_seen = time.time()
+# First run after sign-in: hide the old login form while the desk is built, instead of showing it faded next to
+# the new sidebar. Streamlit marks elements left over from the previous run with data-stale. The element is always
+# written (empty otherwise) so everything after it keeps its place from run to run.
+st.markdown('<style>[data-stale="true"] {display: none !important;}</style>' if ss.pop("just_signed_in", False)
+            else '<style></style>', unsafe_allow_html=True)
+
+# Streamlit pins a chat page to the bottom, so opening the Project tab used to land at its end. Clicking
+# Project now scrolls to the top (repeated while the tab's content settles, which also releases the pin);
+# clicking Agent goes back to the latest message.
+components.html("""<script>
+const doc = window.parent.document;
+if (!window.parent.__paysimTabScroll) {
+  window.parent.__paysimTabScroll = true;
+  doc.addEventListener("click", (event) => {
+    const tab = event.target.closest('button[data-baseweb="tab"]');
+    if (!tab) return;
+    const name = tab.innerText.trim();
+    if (name !== "Project" && name !== "Agent") return;
+    const scroll = () => {
+      const box = doc.querySelector('[data-testid="stAppScrollToBottomContainer"]') || doc.scrollingElement;
+      if (box) box.scrollTop = name === "Project" ? 0 : box.scrollHeight;
+    };
+    [0, 40, 120, 250, 450, 700].forEach((ms) => setTimeout(scroll, ms));
+  }, true);
+}
+</script>""", height=0)
 
 with st.sidebar:
     st.markdown(
@@ -1536,7 +1996,7 @@ with st.sidebar:
                 + row("Engine", engine)
                 + row("Spark job", f"{meta.get('runtime_sec', 0)} s · {meta.get('partitions') or '–'} partitions"
                       if results else "—")
-                + row("Rules", "7")
+                + row("Rules", "7 · see Project tab")
                 + "</div>", unsafe_allow_html=True)
     with st.expander("How it works"):
         st.markdown('<ol class="steps-guide">'
@@ -1562,48 +2022,54 @@ typed = st.chat_input("Ask about the PaySim ledger…")
 text = (typed or ss.queued or "").strip()
 ss.queued = None
 
-st.markdown(f"""
-<div class="topbar">
-  <div><h1>Unusual activity</h1>
-  <p>6.3 million synthetic mobile-money transactions, reviewed from a question on this machine.</p></div>
-  <div class="meta">{data_pill}<span class="pill">Local only · nothing is uploaded</span>
-  <span class="pill">Potentially unusual · not fraud</span></div>
-</div>
-""", unsafe_allow_html=True)
+agent_tab, project_tab = st.tabs(["Agent", "Project"])
 
-latest = max((i for i, m in enumerate(ss.messages) if m.get("report")), default=None)
-for i, message in enumerate(ss.messages):
-    report = message.get("report")
-    mkey = f"{ss.chat_id}_{i}"
-    show = bool(report) and (i == latest or ss.get(f"open_{mkey}", False))
-    with bubble(message["role"], wide=show):
-        st.markdown(message["content"])
-        if message.get("role") == "assistant" and message.get("seconds") is not None:
-            st.markdown(f'<div class="msg-time">{message["seconds"]:.1f}s</div>', unsafe_allow_html=True)
-        if report and i != latest:
-            st.toggle("Show this report", key=f"open_{mkey}")
-        if show:
-            box_kw = {"border": True}
-            if _has(st.container, "key"):
-                box_kw["key"] = f"report_{mkey}"
-            with st.container(**box_kw):
-                render_report(report, results, mkey, message.get("sample"))
+with agent_tab:
+    st.markdown(f"""
+    <div class="topbar">
+      <div><h1>Unusual activity</h1>
+      <p>6.3 million synthetic mobile-money transactions, reviewed from a question on this machine.</p></div>
+      <div class="meta">{data_pill}<span class="pill">Local only · nothing is uploaded</span>
+      <span class="pill">Potentially unusual · not fraud</span></div>
+    </div>
+    """, unsafe_allow_html=True)
 
-if text:
-    with bubble("user"):
-        st.markdown(text)
-    thinking = st.empty()
-    with thinking.container():
-        with bubble("assistant"):
-            with st.spinner("Thinking…"):
-                handle(text)
-    thinking.empty()
-    st.rerun()
+    latest = max((i for i, m in enumerate(ss.messages) if m.get("report")), default=None)
+    for i, message in enumerate(ss.messages):
+        report = message.get("report")
+        mkey = f"{ss.chat_id}_{i}"
+        show = bool(report) and (i == latest or ss.get(f"open_{mkey}", False))
+        with bubble(message["role"], wide=show):
+            st.markdown(message["content"])
+            if message.get("role") == "assistant" and message.get("seconds") is not None:
+                st.markdown(f'<div class="msg-time">{message["seconds"]:.1f}s</div>', unsafe_allow_html=True)
+            if report and i != latest:
+                st.toggle("Show this report", key=f"open_{mkey}")
+            if show:
+                box_kw = {"border": True}
+                if _has(st.container, "key"):
+                    box_kw["key"] = f"report_{mkey}"
+                with st.container(**box_kw):
+                    render_report(report, results, mkey, message.get("sample"))
 
-if ss.chips:
-    chip_box = st.container(key="chips") if _has(st.container, "key") else st.container()
-    with chip_box:
-        cols = st.columns(len(ss.chips))
-        for col, chip in zip(cols, ss.chips):
-            with col:
-                ui_button(chip, key=f"chip_{chip}", on_click=queue, args=(chip,))
+    if text:
+        with bubble("user"):
+            st.markdown(text)
+        thinking = st.empty()
+        with thinking.container():
+            with bubble("assistant"):
+                with st.spinner("Thinking…"):
+                    handle(text)
+        thinking.empty()
+        st.rerun()
+
+    if ss.chips:
+        chip_box = st.container(key="chips") if _has(st.container, "key") else st.container()
+        with chip_box:
+            cols = st.columns(len(ss.chips))
+            for col, chip in zip(cols, ss.chips):
+                with col:
+                    ui_button(chip, key=f"chip_{chip}", on_click=queue, args=(chip,))
+
+with project_tab:
+    render_project(results)

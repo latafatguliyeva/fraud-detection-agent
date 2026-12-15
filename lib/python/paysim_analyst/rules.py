@@ -123,9 +123,7 @@ RULES.append({
     "observed": True,
 })
 
-# Rules 4-7 come from comparing fraud and normal rows. They are scored on the whole ledger.
-NIGHT_END_HOUR = 6            # 00:00-05:59
-MAX_TRANSFER = 10_000_000     # the largest single TRANSFER PaySim allows
+# Rules 4-5 come from comparing fraud and normal rows on the training days, and are scored on the test days.
 OUT_TYPES = ["TRANSFER", "CASH_OUT"]
 
 RULES += [
@@ -149,34 +147,22 @@ RULES += [
                 'rule_pass = type in (TRANSFER, CASH_OUT) and (step, amount) in pairs',
         "observed": True,
     },
-    {
-        "id": "night_out",
-        "title": "Rule 6 · Night-time money out",
-        "question": "Is money moved out at night?",
-        "plain": f"A TRANSFER or CASH_OUT between 00:00 and {NIGHT_END_HOUR - 1:02d}:59 is flagged.",
-        "definition": f"hour = (step − 1) mod 24. Flag type in (TRANSFER, CASH_OUT) and hour < {NIGHT_END_HOUR}.",
-        "why": (
-            "A large share of fraud happens at night, while normal customers sleep. "
-            "Fraud runs around the clock."
-        ),
-        "code": f'rule_night = type in (TRANSFER, CASH_OUT) and hour < {NIGHT_END_HOUR}',
-        "observed": True,
-    },
-    {
-        "id": "max_transfer",
-        "title": "Rule 7 · Maximum-size transfer",
-        "question": "Is this a TRANSFER of exactly the largest amount allowed?",
-        "plain": f"A TRANSFER of exactly {MAX_TRANSFER:,} is flagged.",
-        "definition": f"type == TRANSFER and amount == {MAX_TRANSFER}.",
-        "why": (
-            "Fraud rows hit the cap far more often than normal rows: large thefts are split into several transfers at the cap."
-        ),
-        "code": f'rule_max = type == "TRANSFER" and amount == {MAX_TRANSFER}',
-        "observed": True,
-    },
 ]
 
 RULE_BY_ID = {rule["id"]: rule for rule in RULES}
+
+# ---- Train / test split ------------------------------------------------------------------------------------
+# Rules 4-5 and the engine were chosen by looking at fraud, so they are scored on days that were not looked at.
+# Odd simulated days are training days: Rule 1's size limits and the fraud-vs-normal evidence for Rules 4-5 are
+# measured there. Even days are test days: the engine's precision and recall are reported there.
+# Alternating days, not first half / second half: PaySim's normal volume collapses after day 17 while fraud stays
+# flat, so a half split would leave a test set that is mostly fraud. Whole days keep the hour and day groups of
+# Rules 2, 3 and 5 intact.
+def is_test_day(day):
+    return int(day) % 2 == 0
+
+
+SPLIT_TEXT = "trained on odd simulated days, scored on even days"
 
 # ---- The fraud engine: one fixed pipeline, one decision per transaction ------------------------------------
 # Every transaction goes through these steps in order and leaves at the first one that decides.
