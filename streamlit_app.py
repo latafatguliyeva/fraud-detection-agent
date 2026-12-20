@@ -1,5 +1,5 @@
 """
-PaySim fraud desk: unusual-activity analysis of the PaySim ledger (course project, shown on the Project tab).
+PaySim fraud desk: unusual-activity analysis of the PaySim ledger (course project).
 
 Local Streamlit app. It is not a Dataiku webapp and it is not a BirBank tool.
 Chat with built-in questions → a short answer → a report (KPIs, charts, table).
@@ -17,18 +17,17 @@ from pathlib import Path
 import altair as alt
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
 ROOT = Path(__file__).resolve().parent
 import sys
 sys.path.insert(0, str(ROOT / "lib" / "python"))
 
 from paysim_analyst import __version__  # noqa: E402
-from paysim_analyst.course import COURSE, DATASET_URL, MEMBERS, TEAM, TERM, UNIVERSITY  # noqa: E402
+from paysim_analyst.course import DATASET_URL  # noqa: E402
 from paysim_analyst.llm import status_line  # noqa: E402
 from paysim_analyst.insights import findings as sample_findings, sample_insights  # noqa: E402
 from paysim_analyst.questions import START_CHIPS  # noqa: E402
-from paysim_analyst.rules import ENGINE_ROUTES, DRAIN_LEFT_MAX, DRAIN_TYPES, OUT_TYPES, BURST_MIN, PUBLISHED_ROWS, RULES, RULE_BY_ID, TRANSFER_DAY_MIN, TYPES  # noqa: E402
+from paysim_analyst.rules import ENGINE_ROUTES, DRAIN_LEFT_MAX, PUBLISHED_ROWS, RULES, RULE_BY_ID  # noqa: E402
 from paysim_analyst.metrics import confusion, engine_scores  # noqa: E402
 from paysim_analyst.turn import run_turn  # noqa: E402
 
@@ -634,12 +633,7 @@ def render_dashboard(results):
                                  sort=list(hist["label"])), use_container_width=True)
 
 
-IN_PROJECT = [False]   # True while the Project tab renders: chapters carry the headings, not report heads
-
-
 def report_head(title, pills):
-    if IN_PROJECT[0]:
-        return
     st.markdown(
         '<div class="report-head"><span class="eyebrow">PaySim · Unusual activity</span>'
         f'<h3>{esc(title)}</h3><div class="report-meta">'
@@ -853,8 +847,6 @@ def render_labels(results):
         ("Ledger breaks", f"{k['ledger_breaks']:,}", "origin balance vs amount, data quality", False),
     ])
     render_label_gap(results)
-    if IN_PROJECT[0]:
-        return                                          # the cleaning chapter already shows data quality
     published = "ok" if meta.get("matches_published_rows") else "warn"
     size_detail = (f"{k['transactions']:,} kept rows. Published PaySim size is {PUBLISHED_ROWS:,}."
                    if not meta.get("matches_published_rows") else "Row count matches the published file.")
@@ -1036,10 +1028,10 @@ def render_label_gap(results):
         t1, t2 = st.tabs([f"Missed fraud ({c['fn']:,})", f"False alarms (sample of {len(wrong)})"])
         with t1:
             if missed:
-                rule_table(missed, p99, f"eng_missed_{IN_PROJECT[0]}", height=300)
+                rule_table(missed, p99, "eng_missed", height=300)
         with t2:
             if wrong:
-                rule_table(wrong, p99, f"eng_fp_{IN_PROJECT[0]}", height=300)
+                rule_table(wrong, p99, "eng_fp", height=300)
 
 
 def observed_conclusion(results):
@@ -1583,232 +1575,6 @@ def handle(text):
     save()
 
 
-CHAPTERS = [("about", "The project"), ("data", "Data & PySpark cleaning"), ("rules", "The rules"),
-            ("findings", "What we found"), ("label", "The fraud engine"), ("conclusion", "Conclusions"),
-            ("team", "Team")]
-
-
-def chapter(n, key, title, lead=""):
-    st.markdown(
-        f'<div class="chapter" id="ch-{key}"><span class="num">{n}</span><h2>{esc(title)}</h2></div>'
-        + (f'<p class="lead">{lead}</p>' if lead else ""), unsafe_allow_html=True)
-
-
-def verdict(flagged, why):
-    cls, word = ("bad", "Flagged · potentially unusual") if flagged else ("ok", "Not flagged")
-    st.markdown(f'<div class="verdict {cls}"><b>{word}</b><span>{why}</span></div>', unsafe_allow_html=True)
-
-
-def rule_explainer(results):
-    """Simple cards, then an interactive checker for each rule."""
-    p99 = ((results or {}).get("thresholds") or {}).get("p99_by_type") or {}
-    live = {row["id"]: row for row in (results or {}).get("rules") or []}
-    simple = {
-        "large_amount": ("Too big for its type",
-                         "Every type of transaction has its own normal range. We take the top 1% of each type as "
-                         "<b>unusually large</b>. Example: a PAYMENT above "
-                         f"{float(p99.get('PAYMENT', 0)):,.0f} is flagged, but a TRANSFER only above "
-                         f"{float(p99.get('TRANSFER', 0)):,.0f}."),
-        "burst": ("Many payments into one account within one hour",
-                  f"If one customer account receives <b>{BURST_MIN} or more</b> transactions in the same hour, all of "
-                  "them are flagged. Think of money suddenly pouring into one account."),
-        "frequent_transfer": ("Many transfers into one account in one day",
-                              f"If one customer account receives <b>{TRANSFER_DAY_MIN} or more TRANSFERs</b> on the "
-                              "same day, all of those transfers are flagged. Think of funds being gathered in one "
-                              "place."),
-        "account_drain": ("The sender's account is (almost) emptied",
-                          f"If a TRANSFER or CASH_OUT leaves the sender with <b>{DRAIN_LEFT_MAX:.1%} or less</b> of "
-                          "the balance, it is flagged. Think of someone who took over an account and cleared it out."),
-        "pass_through": ("Money passes straight through",
-                         "If, in the same hour, the <b>same amount</b> is sent by TRANSFER and taken out by "
-                         "CASH_OUT, both are flagged. Think of stolen money moved to a mule and withdrawn at once."),
-    }
-    tones = {"large_amount": "rose", "burst": "teal", "frequent_transfer": "navy", "account_drain": "plum",
-             "pass_through": "green"}
-
-    def cards(group):
-        out = ""
-        for i, rule in enumerate(RULES, 1):
-            if bool(rule.get("observed")) != group:
-                continue
-            head, body = simple[rule["id"]]
-            hit = live.get(rule["id"]) or {}
-            out += (f'<div class="rule-card {tones[rule["id"]]}"><small>Rule {i}</small><b>{esc(head)}</b>'
-                    f'<span>{body}</span><em>{hit.get("transactions", 0):,} transactions flagged</em></div>')
-        return out
-    section("Rules 1–3 · set before looking at the fraud label",
-            "Common-sense checks for unusual size and repetition. They mark unusual activity for review.")
-    st.markdown(f'<div class="rule-grid three">{cards(False)}</div>', unsafe_allow_html=True)
-    section("Rules 4–5 · found by observing fraud",
-            "We compared fraud and normal rows and turned each clear difference into a rule. Rules 4 and 5 are the "
-            "two checks of the fraud engine (chapter 5). They were chosen on the odd simulated days only.")
-    st.markdown(f'<div class="rule-grid">{cards(True)}</div>', unsafe_allow_html=True)
-    st.markdown('<p class="lead">A transaction is <b>potentially unusual</b> when at least one rule flags it. '
-                'Try each rule yourself:</p>', unsafe_allow_html=True)
-
-    t1, t2, t3, t4, t5 = st.tabs(["Rule 1 · Large", "Rule 2 · Burst", "Rule 3 · Transfers",
-                                  "Rule 4 · Emptied", "Rule 5 · Pass-through"])
-    with t1:
-        c1, c2 = st.columns(2, gap="large")
-        with c1:
-            kind = st.selectbox("Transaction type", TYPES, index=TYPES.index("PAYMENT"), key="try_type")
-        with c2:
-            amount = st.number_input("Amount", min_value=0.0, value=75_000.0, step=5_000.0, key="try_amount")
-        line = float(p99.get(kind, 0))
-        verdict(amount > line, f"The line for {kind} is {line:,.2f} (its 99th percentile). "
-                               f"{amount:,.2f} is {'above' if amount > line else 'not above'} it.")
-    with t2:
-        c1, c2 = st.columns(2, gap="large")
-        with c1:
-            n = st.slider("Transactions one account receives in the same hour", 1, 10, 3, key="try_burst")
-        with c2:
-            merchant = st.toggle("The receiver is a merchant (id starts with M)", key="try_merchant")
-        if merchant:
-            verdict(False, "Merchants are skipped: a busy shop receiving many payments is normal.")
-        else:
-            verdict(n >= BURST_MIN, f"{n} in one hour; the rule needs {BURST_MIN} or more.")
-    with t3:
-        c1, c2 = st.columns(2, gap="large")
-        with c1:
-            n = st.slider("TRANSFERs one account receives on the same day", 1, 12, 5, key="try_freq")
-        with c2:
-            kind3 = st.selectbox("Type of this transaction", TYPES, index=TYPES.index("TRANSFER"), key="try_type3")
-        if kind3 != "TRANSFER":
-            verdict(False, "Rule 3 only looks at TRANSFER transactions.")
-        else:
-            verdict(n >= TRANSFER_DAY_MIN, f"{n} transfers that day; the rule needs {TRANSFER_DAY_MIN} or more.")
-    with t4:
-        c1, c2, c3 = st.columns(3, gap="large")
-        with c1:
-            kind4 = st.selectbox("Transaction type", TYPES, index=TYPES.index("TRANSFER"), key="try_type4")
-        with c2:
-            bal = st.number_input("Sender's balance before", min_value=0.0, value=250_000.0, step=10_000.0,
-                                  key="try_bal")
-        with c3:
-            amt4 = st.number_input("Amount sent", min_value=0.0, value=250_000.0, step=10_000.0, key="try_amt4")
-        if kind4 not in DRAIN_TYPES:
-            verdict(False, "Rule 4 only looks at TRANSFER and CASH_OUT.")
-        elif bal <= 0:
-            verdict(False, "The sender had nothing; there is no balance to empty.")
-        else:
-            left = bal - amt4
-            drained = -0.01 <= left <= DRAIN_LEFT_MAX * bal
-            verdict(drained, f"The sender had {bal:,.2f} and sent {amt4:,.2f}. "
-                             + (f"{max(left, 0):,.2f} is left, at most {DRAIN_LEFT_MAX:.1%} of the balance "
-                                f"({DRAIN_LEFT_MAX * bal:,.2f})." if drained
-                                else f"{left:,.2f} is left, more than {DRAIN_LEFT_MAX:.1%} of the balance." if left > 0
-                                else "That is more than the balance."))
-    with t5:
-        c1, c2 = st.columns(2, gap="large")
-        with c1:
-            kind5 = st.selectbox("Transaction type", TYPES, index=TYPES.index("TRANSFER"), key="try_type5")
-        with c2:
-            twin = st.toggle("In the same hour there is a TRANSFER and a CASH_OUT of this exact amount",
-                             value=True, key="try_twin")
-        if kind5 not in OUT_TYPES:
-            verdict(False, "Rule 5 only looks at TRANSFER and CASH_OUT.")
-        else:
-            verdict(twin, "The same amount went in and straight out within the hour." if twin
-                    else "No matching second leg in this hour.")
-
-    render_rule_breakdown(results, "project")
-    with st.expander("Exact definitions, code and more examples", icon=":material/menu_book:"):
-        render_rules(results)
-
-
-def render_project(results):
-    left, right = st.columns([1, 2.4], gap="large")
-    with left:
-        if LOGO.exists():
-            st.image(str(LOGO), use_container_width=True)
-    with right:
-        st.markdown(
-            f'<div class="hero"><div><span class="eyebrow">{esc(COURSE)} · {esc(TERM)} · {esc(TEAM)}</span>'
-            '<h1>Finding unusual transactions in 6.3 million payments with Apache Spark</h1>'
-            f'<p>{esc(UNIVERSITY)} · Big Data Analytics course project</p></div></div>', unsafe_allow_html=True)
-    st.markdown('<nav class="toc">' + "".join(
-        f'<a href="#ch-{key}"><b>{i}</b>{esc(title)}</a>' for i, (key, title) in enumerate(CHAPTERS, 1))
-        + "</nav>", unsafe_allow_html=True)
-    if not results:
-        render_waiting()
-        return
-    IN_PROJECT[0] = True
-    try:
-        k, meta, c = results["kpis"], results["meta"], results.get("cleaning") or {}
-
-        chapter(1, "about", "The project",
-                "Banks process millions of transactions a day; a few of them are unusual: very large, or "
-                "repeated too often. Checking them by hand is impossible at this scale. We used <b>Apache Spark</b> "
-                "to process a full payments dataset and flag potentially unusual transactions with simple, "
-                "explainable rules, then compared them with the dataset's own fraud label.")
-        kpi_cards([
-            ("Dataset", "PaySim", "synthetic mobile money", True),
-            ("Transactions", f"{k['transactions']:,}", f"{len(results.get('daily') or [])} simulated days", False),
-            ("File size", f"{(meta.get('file_bytes') or 0) / 1e6:,.0f} MB", "one CSV", False),
-            ("Spark job", f"{meta.get('runtime_sec', 0)} s", f"{meta.get('partitions') or '–'} partitions, local", False),
-        ])
-        st.markdown(
-            '<div class="flow">'
-            '<div><b>1 · Read</b><span>CSV into Spark with a fixed schema</span></div>'
-            '<div><b>2 · Clean</b><span>drop bad and duplicate rows</span></div>'
-            '<div><b>3 · Flag</b><span>apply the five rules to every row</span></div>'
-            '<div><b>4 · Analyse</b><span>totals, types, hours, fraud label</span></div>'
-            '<div><b>5 · Explore</b><span>this report and the chat agent</span></div></div>',
-            unsafe_allow_html=True)
-        st.markdown(f'<p class="note">Dataset: <a href="{DATASET_URL}">PaySim on Kaggle</a>. It is synthetic, '
-                    'so no real customer data was used. The Agent tab answers questions about the same results.</p>',
-                    unsafe_allow_html=True)
-
-        chapter(2, "data", "Data & PySpark cleaning",
-                f"Spark read <b>{c.get('raw', 0):,}</b> rows and checked each one. Only "
-                f"<b>{c.get('raw', 0) - c.get('kept', 0):,}</b> were removed, so the analysis uses "
-                f"<b>{c.get('kept', 0):,}</b> transactions.")
-        render_cleaning(results)
-
-        chapter(3, "rules", "The rules",
-                "Each rule asks one simple yes/no question about a transaction.")
-        rule_explainer(results)
-
-        chapter(4, "findings", "What we found",
-                f"<b>{k['unusual_txns']:,}</b> transactions ({k['unusual_txns'] / k['transactions']:.2%}) are "
-                "potentially unusual. The charts show where they are: by type, by hour and by amount. "
-                "Hover over any bar for the exact number.")
-        render_dashboard(results)
-
-        chapter(5, "label", "The fraud engine",
-                "PaySim marks some transactions as <b>isFraud</b>. We show why simple rules were not enough, what "
-                "fraud looks like, the fraud engine built from that, and its final metrics against the label.")
-        render_labels(results)
-
-        chapter(6, "conclusion", "Conclusions")
-        rules = {row["id"]: row for row in results.get("rules") or []}
-        by_type = {row["type"]: row for row in results.get("by_type") or []}
-        st.markdown(
-            '<ul class="findings">'
-            f'<li><b>Spark handles the full file on one laptop</b>: {k["transactions"]:,} rows read, cleaned, '
-            f'flagged and summarised in {meta.get("runtime_sec", 0)} seconds.</li>'
-            f'<li><b>The data was already clean</b>: only {c.get("raw", 0) - c.get("kept", 0):,} rows had to be removed '
-            '(zero or negative amounts).</li>'
-            f'<li><b>Size and repetition rules catch about a fifth of the labeled fraud</b>: Rules 1–3 catch '
-            f'{k.get("label_overlap_blind", 0):,} of {k["dataset_fraud_rows"]:,} isFraud rows '
-            f'({(k.get("label_overlap_blind") or 0) / k["dataset_fraud_rows"]:.0%}), almost all through Rule 1 on large '
-            f'CASH_OUTs. Only {by_type.get("TRANSFER", {}).get("overlap_blind", 0):,} of '
-            f'{by_type.get("TRANSFER", {}).get("fraud", 0):,} fraudulent TRANSFERs are caught.</li>'
-            '<li><b>Frequency had to be measured on receivers</b>: almost every sender appears only once in PaySim, '
-            'so "the same sender, many times" never happens. Money arriving repeatedly in one account does.</li>'
-            + observed_conclusion(results) +
-            '<li class="warn"><b>Potentially unusual is not fraud.</b> The rules produce a list to review, '
-            'not a decision.</li></ul>', unsafe_allow_html=True)
-
-        chapter(7, "team", "Team")
-        st.markdown('<div class="team">' + "".join(
-            f'<div><b>{esc(m["name"])}</b><span>{esc(m["id"])}</span></div>' for m in MEMBERS)
-            + f'</div><p class="note">{esc(TEAM)} · {esc(COURSE)} · {esc(TERM)} · {esc(UNIVERSITY)}</p>',
-            unsafe_allow_html=True)
-    finally:
-        IN_PROJECT[0] = False
-
-
 results = load_results()
 meta = (results or {}).get("meta") or {}
 kpis = (results or {}).get("kpis") or {}
@@ -1895,7 +1661,7 @@ def login_mark():
 
 
 def login_page():
-    """Sign-in screen. The bot mark is shown here; the course details stay on the Project tab."""
+    """Sign-in screen with the bot mark."""
     st.markdown("""<style>
       [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"],
       [data-testid="stExpandSidebarButton"] {display: none !important;}
@@ -1944,27 +1710,6 @@ ss.last_seen = time.time()
 st.markdown('<style>[data-stale="true"] {display: none !important;}</style>' if ss.pop("just_signed_in", False)
             else '<style></style>', unsafe_allow_html=True)
 
-# Streamlit pins a chat page to the bottom, so opening the Project tab used to land at its end. Clicking
-# Project now scrolls to the top (repeated while the tab's content settles, which also releases the pin);
-# clicking Agent goes back to the latest message.
-components.html("""<script>
-const doc = window.parent.document;
-if (!window.parent.__paysimTabScroll) {
-  window.parent.__paysimTabScroll = true;
-  doc.addEventListener("click", (event) => {
-    const tab = event.target.closest('button[data-baseweb="tab"]');
-    if (!tab) return;
-    const name = tab.innerText.trim();
-    if (name !== "Project" && name !== "Agent") return;
-    const scroll = () => {
-      const box = doc.querySelector('[data-testid="stAppScrollToBottomContainer"]') || doc.scrollingElement;
-      if (box) box.scrollTop = name === "Project" ? 0 : box.scrollHeight;
-    };
-    [0, 40, 120, 250, 450, 700].forEach((ms) => setTimeout(scroll, ms));
-  }, true);
-}
-</script>""", height=0)
-
 with st.sidebar:
     st.markdown(
         f'<div class="side-brand"><div class="side-logo">{BRAND_MARK}</div>'
@@ -1996,7 +1741,7 @@ with st.sidebar:
                 + row("Engine", engine)
                 + row("Spark job", f"{meta.get('runtime_sec', 0)} s · {meta.get('partitions') or '–'} partitions"
                       if results else "—")
-                + row("Rules", "7 · see Project tab")
+                + row("Rules", "7")
                 + "</div>", unsafe_allow_html=True)
     with st.expander("How it works"):
         st.markdown('<ol class="steps-guide">'
@@ -2022,9 +1767,7 @@ typed = st.chat_input("Ask about the PaySim ledger…")
 text = (typed or ss.queued or "").strip()
 ss.queued = None
 
-agent_tab, project_tab = st.tabs(["Agent", "Project"])
-
-with agent_tab:
+with st.container():
     st.markdown(f"""
     <div class="topbar">
       <div><h1>Unusual activity</h1>
@@ -2071,5 +1814,3 @@ with agent_tab:
                 with col:
                     ui_button(chip, key=f"chip_{chip}", on_click=queue, args=(chip,))
 
-with project_tab:
-    render_project(results)
